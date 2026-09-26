@@ -3,23 +3,24 @@
 | 项目 | 内容 |
 |---|---|
 | 文档编号 | DOC-ARCH-001 |
-| 版本 | v0.1.0-draft |
+| 版本 | v0.2.0-draft |
 | 状态 | 待评审 (Draft / Pending Review) |
-| 上游文档 | [需求规格说明书 SRS v0.2.0](../requirements/SRS.md) |
+| 上游文档 | [需求规格说明书 SRS v0.3.0](../requirements/SRS.md) |
 | 下游文档 | [详细设计文档](../design/README.md)（待创建） |
-| 最近更新 | 2026-09-26 |
+| 最近更新 | 2026-09-27 |
 
 > 变更记录
 >
 > | 版本 | 日期 | 说明 |
 > |---|---|---|
 > | v0.1.0-draft | 2026-09-26 | 初稿，待用户 review |
+> | v0.2.0-draft | 2026-09-27 | 响应用户 11 项反馈：ADR-003 改为 NATS JetStream；新增 ADR-007（AI 参与策略挖掘/信号生成的原则）、ADR-008（proto 契约管理）；quant-core 重试/熔断设计；OMS 内置撮合模拟器降级 P2；预留 Prometheus 指标端点；新增环境隔离/CI-CD/备份/限流设计 |
 
 ---
 
 ## 1. 文档目的与阅读方法
 
-本文档基于 [SRS v0.2.0](../requirements/SRS.md) 展开系统架构设计，回答"如何满足需求"：系统分几个部署单元、每个单元用什么语言实现、单元之间如何通信、数据如何存储、如何保证安全与可观测性。
+本文档基于 [SRS v0.3.0](../requirements/SRS.md) 展开系统架构设计，回答"如何满足需求"：系统分几个部署单元、每个单元用什么语言实现、单元之间如何通信、数据如何存储、如何保证安全与可观测性。
 
 阅读约定：
 
@@ -65,14 +66,18 @@ graph TB
         QC["quant-core (C++)<br/>指标计算 + 回测引擎"]
         BOT["bot-service (Go)<br/>Telegram Bot + AI 助手"]
         FE["frontend<br/>静态 SPA（Nginx）"]
+        NATS["NATS + JetStream<br/>持久化事件总线"]
         PG[("PostgreSQL + TimescaleDB")]
     end
 
-    MD -- "共享 Postgres 写入行情/资金费率" --> PG
-    MD -- "LISTEN/NOTIFY 推送新行情" --> TC
+    MD -- "写入行情/资金费率" --> PG
+    MD -- "发布行情事件" --> NATS
+    NATS -- "订阅(可断线重放)" --> TC
+    NATS -- "订阅(告警事件)" --> BOT
     TC -- gRPC(UDS) 指标/回测请求 --> QC
     QC -- 读历史行情 --> PG
     TC -- 读写业务数据 --> PG
+    TC -- 发布告警事件 --> NATS
     TC -- gRPC 内部API(操作/查询) --> BOT
     FE -- REST/WebSocket --> TC
     BOT -- Telegram Bot API --> Internet1[Telegram]
@@ -80,7 +85,7 @@ graph TB
     TC -- REST --> Internet3["Bybit / OKX / (Binance)"]
 ```
 
-五个部署单元 + 一个数据库，均以 Docker Compose 编排在同一台主机（见第 9 章）。
+五个部署单元 + NATS 事件总线 + 一个数据库，均以 Docker Compose 编排在同一台主机（见第 8 章）。
 
 ---
 
@@ -100,12 +105,17 @@ graph TB
 - **理由**：这是本项目中 C++ 的数值计算职责最有意义的落点，即便当前数据量（2 个标的、小时级）本身并不需要 C++ 级别的性能，选择常驻服务而非"一次性可执行文件"也是为了让实盘评估路径可以低延迟调用同一套数值代码，同时为 FR-BT-006（参数网格搜索）预留扩展到高性能计算的空间。
 - **后果**：需要维护 Go↔C++ 的 gRPC/Protobuf 契约（详细设计文档中定义），增加了一定的跨语言接口维护成本，用 ADR 记录以便后续评估是否值得。
 
-### ADR-003：进程间实时事件分发使用 PostgreSQL `LISTEN/NOTIFY`，不引入独立消息中间件
+### ADR-003（v0.2.0 修订）：进程间实时事件分发采用 NATS + JetStream（持久化消息队列），不使用 Kafka
 
-- **背景**：`md-gateway`（Rust）产生的最新行情需要让 `trading-core`（Go，用于看板 WebSocket 推送）及时感知；策略引擎的小时级评估则不需要实时推送（定时查询即可）。
-- **决策**：MVP 阶段使用 PostgreSQL 原生的 `LISTEN/NOTIFY` 机制做进程间事件通知，不引入 NATS/Kafka/Redis 等独立消息中间件。
-- **理由**：满足 NFR-PERF-001（<2s 端到端延迟）綽绰有余；系统已经强依赖 PostgreSQL，复用同一组件可减少一个需要运维（备份、监控、升级）的独立中间件，符合 NFR-COST-001 与单机部署的定位（AC-13）。
-- **后果**：若未来标的数量、推送频率显著增长（如接入更多交易对或亚秒级推送需求），`LISTEN/NOTIFY` 的吞吐/扇出能力有限，届时需评估引入 Redis Pub/Sub 或 NATS——由于 `trading-core` 内部已将"事件发布/订阅"封装为独立接口（`internal/eventbus`），替换实现对上层模块透明。
+- **背景**：v0.1.0 初稿曾提议用 PostgreSQL `LISTEN/NOTIFY` 做进程间事件通知，延迟上足够，但用户 review 指出：`LISTEN/NOTIFY` **不持久化**——订阅方（如 `bot-service`、看板 WebSocket 网关）短暂离线/重启期间发生的通知会直接丢失、无法重放，而行情事件、尤其是**告警事件**（风控拒绝、熔断触发）如果因为 `bot-service` 恰好重启而漏推送，是不可接受的；同时 Kafka（需要 ZooKeeper/KRaft、JVM、多分区运维）对单机个人项目而言过重。
+- **决策**：改用 **NATS（启用 JetStream 持久化能力）** 作为内部事件总线：
+  - `md-gateway` 将行情/资金费率/OI 更新发布到 JetStream Stream（如 `MARKET.candle.*`）；
+  - `trading-core`、`bot-service` 以持久化 Consumer 身份订阅，支持 ack、断线重连后从上次消费位点续订，不丢事件；
+  - 告警事件（`ops.alert_event`）同样经由 JetStream 发布，`bot-service` 短暂下线重启后仍能收到期间产生的告警（重放）。
+  - PostgreSQL 始终是所有事件/状态的**最终真相来源**（先写表、再发布 JetStream，具体的"写表+发布"原子性方案——如 Outbox 模式——在详细设计文档中定），JetStream 只承担"实时分发 + 断线重放"，不作为唯一存储，数据不会因为 JetStream 数据丢失而不可恢复。
+- **与 Redis Streams 的比较**：Redis Streams 同样支持持久化 + Consumer Group，若项目已有其他理由引入 Redis（如缓存）会更具协同效应；但本项目当前没有规划引入 Redis，而 NATS 是单一小体积二进制（~20MB）、原生提供 Go/Rust/C++ 客户端（`nats.go`、`async-nats`、`nats.c`），运维心智负担更低，因此选择 NATS。
+- **理由**：在"持久化 + 轻量 + 多语言客户端友好"之间取得平衡，同时仍遵循 NFR-COST-001（避免引入 Kafka 级别的重型基础设施）。
+- **后果**：Docker Compose 新增一个 `nats`（JetStream 模式）容器；`trading-core.internal/eventbus` 与 `md-gateway` 的发布/订阅封装改为 NATS 客户端，接口签名保持不变，替换对上层模块透明（这正是当初把 eventbus 设计为独立接口的原因）。
 
 ### ADR-004：时序数据与业务数据共用一个 PostgreSQL 实例（PostgreSQL + TimescaleDB），不单独引入时序数据库
 
@@ -122,6 +132,32 @@ graph TB
 - **决策**：`frontend` 与 `trading-core` 的 API 默认只绑定本机/局域网地址，不做公网反向代理、不做移动端适配（对应已确认的 FR-UI-009）。远程/移动场景的查询与操作通过 `bot-service`（Telegram）完成。
 - **理由**：系统持有交易所 API Key 与资金操作权限，减少攻击面优先于随时随地访问 Web 看板的便利性；Telegram 已提供其官方 App 的加密传输与身份体系，复用它作为"移动端"性价比更高，避免自建移动端认证体系。
 
+### ADR-007（v0.2.0 新增）：AI Agent 参与策略挖掘与信号生成——只做"受管策略提供方"，不做特权组件
+
+- **背景**：用户希望在策略阶段引入 AI Agent 做策略挖掘、辅助信号生成（SRS FR-AISTRAT-001~005）。这类设计常见的风险是让 LLM 直接输出可执行交易指令或直接修改风控参数，一旦模型幻觉或被提示注入攻击，可能直接导致资金损失且难以追责。
+- **决策**：
+  1. AI 只能以两种身份参与：①**离线策略挖掘工具**（不在实时交易关键路径上，产出声明式策略配置供人工评审后手动启用）；②`internal/strategy` 中的一个**受管策略实现**（`ai-advisory-strategy`），与其他人工策略一样产出 `Signal`，经过完全相同的 `internal/risk` 校验与 FR-BT-005 红线检验，**没有任何旁路特权**。
+  2. AI 生成的每个 `Signal` 必须把推理依据（引用的数据、关键 Prompt 摘要、模型原始输出）持久化到 `signal.details` JSON 字段，弥补 LLM 决策不可逆推的问题（FR-AISTRAT-004）。
+  3. 由于 LLM 输出不完全可复现，`internal/risk` 对 `strategy.kind = 'ai_advisory'` 类型的策略采用**不同于**规则型策略的准入路径：不能仅凭一次回测通过就允许实盘，必须叠加更长的模拟盘观察期（FR-AISTRAT-005），在 `internal/risk` 内按 `strategy.kind` 分支处理。
+  4. 离线策略挖掘**不作为新的常驻部署单元**，而是 `trading-core` 的一个离线子命令（如 `trading-core research mine-strategies`），复用已有的 PostgreSQL 历史数据与 Claude API 凭证，避免为一个非实时功能新增微服务（延续 ADR-001 的复杂度控制原则）。
+- **理由**：与 6.10 模块中"Bot AI 助手不能绕过操作确认"（FR-BOT-004）保持同一套设计哲学——AI 的不确定性只允许它"提建议"，一切最终执行仍必须经过确定性、可审计的规则引擎（风控）。
+- **后果**：AI 策略的传统回测数值参考意义有限（无法在回测时精确复现彼时的模型状态），FR-BT-005 系统红线需要为 `ai_advisory` 类型补充一套同样严格但形式不同的准入标准（模拟盘观察期为主），在详细设计阶段制定；此限制需要在看板/Bot 上明确告知用户，避免误以为 AI 策略的回测报告与规则型策略同等可信。
+
+### ADR-008（v0.2.0 新增）：gRPC/Protobuf 契约管理——monorepo 内 `proto/` 目录 + buf，不使用独立仓库/submodule
+
+- **背景**：`trading-core`（Go）与 `quant-core`（C++）之间通过 gRPC 通信，`.proto` 契约需要被两种语言消费并保持版本一致。用户建议参考业界常见做法，评估是否应将协议放到独立仓库、由 Go/C++ 各自 pin 特定 commit。
+- **决策**：采用**方案 A（已采纳）**——`.proto` 文件放在主 monorepo 顶层 `proto/` 目录，用 [buf](https://buf.build) 做 lint 与 breaking-change 检测；Go/C++ 的桩代码在各自的构建流程中通过 `buf generate` **现生成**，不手工提交生成产物到仓库，也不使用独立仓库/git submodule。
+- **对比过的方案**：
+
+  | 方案 | 说明 | 取舍 |
+  |---|---|---|
+  | **A（采纳）** | monorepo 内 `proto/` + buf 现生成 | 版本天然与主仓库 commit 对齐，不存在"两个仓库版本不同步"的经典 submodule 陷阱；单人项目下操作成本最低 |
+  | B（用户初始建议） | 独立 `xr-crypto-proto` 仓库 + git submodule，Go/C++ 各自 pin commit | 更贴近"多团队独立发布节奏"的场景，但为单人项目引入了 submodule 更新遗忘、双仓库 PR 协调等运维成本，当前规模用不上 |
+  | C | 独立仓库 + Buf Schema Registry（BSR）托管、版本化发布 | 更工程化，但需要额外的 BSR 账号与网络依赖，超出当前单机/低成本定位（NFR-COST-001） |
+
+- **理由**：项目当前只有一个开发者、两个消费 gRPC 契约的语言、单一部署环境，方案 A 用最少的移动部件换取"契约与代码版本自动一致"这一核心诉求；未来若项目规模扩大（多人协作、需要独立发布节奏），可平滑升级到方案 B/C，因为 `.proto` 文件本身的组织方式不需要改变，只是仓库边界的调整。
+- **后果**：`trading-core` 与 `quant-core` 的 CI 流水线都需要一个"生成并校验 stub 是否为最新"的步骤（`buf generate` 后 `git diff --exit-code`），防止有人手改生成代码导致跨语言契约漂移。
+
 ---
 
 ## 4. 部署单元详细设计
@@ -135,11 +171,12 @@ graph TB
 - 提供 REST 历史回填能力：服务启动/断线重连后自动检测数据缺口并调用交易所 REST K 线接口补齐（FR-MKT-002）。
 - 统一交易所差异（不同的 symbol 命名、K 线字段顺序、时间戳精度）为内部标准 schema，写入 TimescaleDB。
 - 多数据源交叉校验：同一标的在 Bybit / OKX 的最新价偏离超过阈值（可配置，默认 0.5%）时触发 `AlertEvent`（FR-MKT-004）。
-- 每次成功写入最新 tick/K 线后执行 `NOTIFY market_data_channel`，供 `trading-core` 消费用于看板实时推送。
+- 每次成功写入最新 tick/K 线后向 **NATS JetStream**（见 ADR-003）发布事件，供 `trading-core` 订阅用于看板实时推送与告警。
+- **REST 调用限流保护**（NFR-OPS-002）：内置令牌桶限流器，按各交易所公布的速率限制（如 Bybit/OKX 的权重制）分配配额，触发限流阈值前主动退避，避免被交易所封禁。
 
-内部结构（详细设计阶段细化）：`exchange_adapter` trait（`connect`/`subscribe`/`normalize`）+ 每个交易所一个实现模块 + `persistence` 模块（写 TimescaleDB）+ `reconciler` 模块（缺口检测与回填）。
+内部结构（详细设计阶段细化）：`exchange_adapter` trait（`connect`/`subscribe`/`normalize`）+ 每个交易所一个实现模块 + `persistence` 模块（写 TimescaleDB）+ `reconciler` 模块（缺口检测与回填）+ `rate_limiter` 模块。
 
-技术选型：`tokio`（异步运行时）、`tokio-tungstenite`（WebSocket）、`sqlx`（PostgreSQL 异步驱动，编译期 SQL 校验）、`serde`（序列化）。
+技术选型：`tokio`（异步运行时）、`tokio-tungstenite`（WebSocket）、`sqlx`（PostgreSQL 异步驱动，编译期 SQL 校验）、`async-nats`（NATS 客户端）、`serde`（序列化）。
 
 ### 4.2 `trading-core`（Go）—— 业务编排核心
 
@@ -149,23 +186,27 @@ graph TB
 
 | 模块 | 职责 | 关键接口/说明 |
 |---|---|---|
-| `internal/account` | 交易所账号 CRUD、凭证加密存储、余额/持仓/挂单轮询（默认 30s，AC-4） | 统一接口 `ExchangeAdapter`（见第 12 章），实现 Bybit/OKX/(Binance) |
+| `internal/account` | 交易所账号 CRUD、凭证加密存储、余额/持仓/挂单轮询（默认 30s，AC-4）、REST 限流保护（NFR-OPS-002） | 统一接口 `ExchangeAdapter`（见第 12 章），实现 Bybit/OKX/(Binance) |
 | `internal/sentiment` | 拉取 Fear&Greed Index，结合 `md-gateway` 已入库的资金费率/OI/多空持仓比计算衍生指标与综合情绪分数 | 定时任务（默认每小时），可插拔数据源接口（FR-SENT-004） |
-| `internal/strategy` | 加载策略配置，小时级调度评估，调用 `quant-core` 取指标，执行声明式规则，产出 `Signal` 并持久化 | 策略配置：标的、周期、指标参数、阈值规则（YAML/JSON，存 Postgres） |
-| `internal/risk` | 校验 `Signal`：资金充足性、单标的仓位上限、每日开仓笔数上限（AC-3）、日内熔断、策略上线红线检查（FR-BT-005） | 纯函数式校验 + 基于 Postgres 事务的计数器，避免竞态 |
-| `internal/oms` | 风控通过后的下单执行：限价 post-only 优先、超时（默认 5min）撤单回退（FR-OMS-001）、订单状态机、幂等去重（FR-OMS-004）、模拟盘撮合（FR-OMS-003） | 模拟盘：优先对接交易所 Demo/Testnet，否则用内置模拟撮合器（读 `md-gateway` 实时价 + 滑点模型） |
+| `internal/strategy` | 加载策略配置，小时级调度评估，调用 `quant-core` 取指标（含重试/熔断，见下方"quant-core 容错设计"），执行声明式规则，产出 `Signal` 并持久化；内置一个受管的 `ai-advisory-strategy` 实现（P2，见 ADR-007），与规则型策略走同一套评估→风控流程 | 策略配置：标的、周期、指标参数、阈值规则（YAML/JSON，存 Postgres），`strategy.kind ∈ {rule_based, ai_advisory}` |
+| `internal/risk` | 校验 `Signal`：资金充足性、单标的仓位上限、每日开仓笔数上限（AC-3）、日内熔断、策略上线红线检查（FR-BT-005，`ai_advisory` 类型走差异化准入路径，见 ADR-007） | 纯函数式校验 + 基于 Postgres 事务的计数器，避免竞态 |
+| `internal/oms` | 风控通过后的下单执行：限价 post-only 优先、超时（默认 5min）撤单回退（FR-OMS-001）、订单状态机、幂等去重（FR-OMS-004）、模拟盘对接交易所 Demo/Testnet（FR-OMS-003） | MVP 阶段**不**实现内置本地撮合模拟器（已降级 P2，见 SRS v0.3.0），模拟盘 100% 对接 Bybit Testnet / OKX Demo Trading |
 | `internal/api` | 面向 `frontend` 的 REST + WebSocket API；面向 `bot-service` 的内部 gRPC API（唯一操作入口，见 ADR-005） | 鉴权：看板用简单的单用户 session；内部 gRPC 用 mTLS 或共享密钥（详细设计确定） |
-| `internal/eventbus` | 封装 Postgres LISTEN/NOTIFY 的发布订阅接口（见 ADR-003），供看板 WebSocket 推送、告警触发使用 | 对上层屏蔽底层实现，便于未来替换为 NATS/Redis |
+| `internal/eventbus` | 封装 NATS JetStream 的发布订阅接口（见 ADR-003），供看板 WebSocket 推送、告警触发使用 | 对上层屏蔽底层实现（Publish/Subscribe/Ack），便于未来替换消息中间件而不影响调用方 |
 | `internal/audit` | 记录账户变更、风控红线调整、模式切换等审计日志（AC-6, FR-ACC-007, FR-BT-005） | 只追加（append-only）表 |
 
-技术选型：`chi`/`gin`（HTTP）、`gorilla/websocket`、`grpc-go`、`pgx`（PostgreSQL 驱动）、`robfig/cron`（调度）、`golang-jwt` 或自定义 session（看板鉴权）。
+技术选型：`chi`/`gin`（HTTP）、`gorilla/websocket`、`grpc-go`、`pgx`（PostgreSQL 驱动）、`robfig/cron`（调度）、`nats.go`（NATS 客户端）、`golang-jwt` 或自定义 session（看板鉴权）。
+
+**`quant-core` 调用容错设计**（响应用户反馈第 10 项）：`internal/strategy` 调用 `quant-core.ComputeIndicators` 失败（超时/连接拒绝）时，按**指数退避重试 3 次**（默认 1s/2s/4s，可配置）；若全部重试仍失败，则：① **跳过本次小时级评估**（不使用过期指标数据强行计算信号，避免产生基于陈旧数据的错误信号）；② 触发**最高级别（P0/紧急）告警**，通过 `internal/eventbus` 发布并由 `bot-service` 立即推送 Telegram，要求人工介入排查 `quant-core` 故障；③ **不自动触发平仓或全局熔断**——`quant-core` 不可用只影响"新信号生成"，已有持仓的风险状态未变，自动平仓属于更激进的操作，不应在"指标计算服务故障"这一单一诱因下自动触发。若故障持续超过可配置时长（默认连续 3 个评估周期，即 3 小时），额外触发"策略引擎持续不可用"的独立告警等级，提示用户可能需要人工暂停策略。
 
 ### 4.3 `quant-core`（C++）—— 指标计算与回测引擎
 
 **满足需求**：FR-BT-001~006（见 ADR-002 的设计理由）。
 
+> **为什么指标需要自己算**（响应用户反馈第 4 项）：确认过 Bybit/OKX/Binance 的公开 API 只提供**原始数据**（K 线 OHLCV、逐笔成交、盘口、资金费率、OI），**不提供**计算好的技术指标（RSI/MACD/EMA/布林带等）作为可查询的 API 端点；交易所网页图表上看到的指标是 TradingView 图表库在**客户端**基于原始 K 线计算并渲染的，并非交易所侧的数据服务。因此指标计算必须由本系统自行实现，`quant-core` 的指标库职责成立且必要。
+
 职责：
-1. **指标库**：常用技术指标（MA/EMA/RSI/ATR/布林带等），供实盘评估与回测共用。
+1. **指标库**：常用技术指标（MA/EMA/RSI/ATR/布林带等），基于 `md-gateway` 落地的原始 K 线自行计算，供实盘评估与回测共用。
 2. **回测撮合模拟器**：事件驱动地重放历史 K 线 + 资金费率，按策略规则模拟开平仓，计入手续费（maker/taker 可配置）、滑点模型、资金费率结算，产出 `BacktestResult`（累计/年化收益率、最大回撤、夏普比率、胜率、盈亏比、交易笔数、平均持仓时长，FR-BT-003）。
 3. **策略上线红线校验的数值部分**：计算 FR-BT-005 所需的量化指标（是否覆盖 ≥20% 回撤压力区间、最大回撤、夏普比率、年化收益率），供 `trading-core` 的 `internal/risk` 做红线判定。
 4. **参数网格搜索**（FR-BT-006）：接受参数空间定义，内部并行执行多组回测（利用 C++ 多线程/线程池），返回结果矩阵。
@@ -204,7 +245,7 @@ graph TB
 
 ```
 Bybit/OKX WS --> md-gateway(normalize) --> TimescaleDB(写入)
-                                        └--NOTIFY--> trading-core.eventbus --> WebSocket --> frontend
+                                        └--发布事件--> NATS JetStream --> trading-core.eventbus --> WebSocket --> frontend
 ```
 
 ### 5.2 小时级信号生成 → 风控 → 执行（核心交易闭环）
@@ -212,12 +253,15 @@ Bybit/OKX WS --> md-gateway(normalize) --> TimescaleDB(写入)
 ```
 cron(每小时 :00:05) --> strategy 模块：拉取最新K线/情绪分数
                      --> gRPC quant-core.ComputeIndicators
-                     --> 按策略规则判定信号 --> 持久化 Signal
-                     --> risk 模块校验（资金/仓位/频率AC-3/熔断/红线）
+                          --> 失败：重试3次(退避1/2/4s)
+                               --> 仍失败：跳过本次评估 + 发布P0级告警 --> bot-service 推送，流程终止
+                          --> 成功：继续
+                     --> 按策略规则判定信号（规则型 或 ai-advisory，见ADR-007）--> 持久化 Signal
+                     --> risk 模块校验（资金/仓位/频率AC-3/熔断/红线，ai_advisory走差异化准入）
                           --> 未通过：持久化 RiskDecision(rejected)+原因，流程终止
                           --> 通过：持久化 RiskDecision(approved)
                      --> oms 模块：按模式（模拟盘/实盘）下单
-                          --> 模拟盘：Demo/Testnet 或内置撮合器
+                          --> 模拟盘：Bybit Testnet / OKX Demo Trading
                           --> 实盘：限价 post-only，超时5min未成交则撤单回退策略重新评估
                      --> 订单状态持久化 --> 告警(如需要) --> bot-service 推送
 ```
@@ -286,10 +330,11 @@ cron(每小时 :00:05) --> strategy 模块：拉取最新K线/情绪分数
 ```yaml
 services:
   postgres:      # postgres + timescaledb 镜像
+  nats:          # nats-server，启用 -js（JetStream）
   md-gateway:    # Rust 二进制镜像
   quant-core:    # C++ 二进制镜像，挂载 unix socket 卷
-  trading-core:  # Go 二进制镜像，依赖 postgres, quant-core
-  bot-service:   # Go 二进制镜像，依赖 trading-core
+  trading-core:  # Go 二进制镜像，依赖 postgres, nats, quant-core
+  bot-service:   # Go 二进制镜像，依赖 trading-core, nats
   frontend:      # Nginx 托管静态资源，反向代理 /api 到 trading-core
 ```
 
@@ -306,6 +351,24 @@ services:
 - 所有服务通过环境变量配置数据库连接、密钥来源，不硬编码本机路径（除 `quant-core` 的 Unix Socket，需在迁移时确认目标环境支持）。
 - 存储卷（PostgreSQL 数据目录）需可迁移（标准 Docker volume 或绑定目录），便于换机时整体迁移。
 
+### 8.4 环境隔离：dev / staging / production（响应 NFR-INFRA-001）
+
+同一台本地机器上通过**不同的 Docker Compose 工程名 + 独立 `.env` 文件 + 独立数据库/端口**隔离三套环境，而不是三台机器：
+
+| 环境 | 用途 | 交易所凭证 | 数据库 | 触发方式 |
+|---|---|---|---|---|
+| `dev`（开发） | 本地开发调试，可用 mock 交易所/回放数据 | 无需真实凭证或使用交易所 Demo | 独立 Postgres 实例/schema（`xr_crypto_dev`） | 手动 `docker compose -p xr-dev up` |
+| `staging`（测试） | CI/CD 自动部署后跑集成测试/回归测试 | Bybit Testnet / OKX Demo（AC-5, AC-8） | 独立实例（`xr_crypto_staging`），可定期清空重建 | GitHub Actions CD 自动部署（见下） |
+| `production`（生产） | 用户日常使用，模拟盘/实盘二选一（AC-5/6） | 模拟盘：Demo/Testnet；实盘：真实 API Key（最小权限，AC-7） | 生产实例（`xr_crypto_prod`），纳入备份计划（见 8.5） | 人工在 `staging` 验证通过后手动确认升级 |
+
+三套环境共享同一份代码与镜像构建产物，仅配置（`.env`、端口映射、数据库连接串）不同，避免"环境特有代码分支"。
+
+### 8.5 备份与灾难恢复（响应 NFR-OPS-001）
+
+- **备份策略**：PostgreSQL 每日全量 `pg_dump`（或 `pg_basebackup`）+ 持续 WAL 归档，备份文件保留至少 30 天，存放在与数据库不同的物理磁盘/外部存储（避免单点磁盘故障导致数据与备份同时丢失）。
+- **恢复演练**：至少每季度做一次恢复演练（在 `dev` 环境用最近一份备份重建数据库并验证数据完整性），演练记录写入运维文档。
+- **严重级别**：账户余额/持仓/订单等交易状态数据丢失按**最高严重级别事故**处理，优先级高于功能开发。
+
 ---
 
 ## 9. 可观测性与运维
@@ -313,24 +376,61 @@ services:
 | 需求 | 设计 |
 |---|---|
 | NFR-OBS-001 结构化日志 | 各服务统一 JSON 日志格式（Go: `zap`；Rust: `tracing` + JSON subscriber；C++: `spdlog` JSON sink），字段至少含 `timestamp`, `service`, `level`, `trace_id`（贯穿 信号→风控→订单 的关联 ID） |
-| NFR-SYS-002 基础监控指标 | 各服务暴露 `/healthz`；关键指标（行情延迟、下单延迟、风控拒绝率）写入 `ops` schema 的轻量表，由看板直接查询展示，MVP 不引入 Prometheus/Grafana（P1 可选增强，成本考虑 NFR-COST-001） |
+| NFR-OBS-002 预留 Prometheus/Grafana 接口 | 各服务从第一版起即暴露 `/metrics`（Prometheus exposition 格式）：Go 用 `prometheus/client_golang`，Rust 用 `metrics` + `metrics-exporter-prometheus`，C++ 用 `prometheus-cpp`。MVP 阶段**不部署** Prometheus/Grafana 容器（无人抓取该端点也不影响服务运行），未来只需新增 `prometheus` + `grafana` 两个容器并配置抓取目标即可接入，零代码改造 |
+| NFR-SYS-002 基础监控指标 | 除 `/metrics` 外，关键业务指标（行情延迟、下单延迟、风控拒绝率）额外写入 `ops` schema 的轻量表，由看板直接查询展示（不依赖 Prometheus 也能看到基础监控） |
 | NFR-REL-002 对账（Reconciliation） | `trading-core.internal/account` 每次轮询余额/持仓后与本地缓存比对，发现不一致（如本地记录有持仓但交易所无）写 `alert_event` 并推送 Telegram |
-| 告警链路 | 各模块写 `ops.alert_event` → `bot-service` 轮询/订阅该表 → Telegram 推送（FR-SYS-001） |
+| 告警链路 | 各模块通过 `internal/eventbus` 发布到 NATS JetStream（`ops.alert_event` 同时落库） → `bot-service` 持久化订阅 → Telegram 推送（FR-SYS-001），断线重启不丢告警（见 ADR-003） |
+| NFR-OPS-001 备份与灾难恢复 | 见第 8.5 节 |
+| NFR-OPS-002 交易所限流保护 | 见第 4.1/4.2 节的 `rate_limiter` 设计 |
 
 ---
 
-## 10. 测试架构（响应 NFR-TEST-001，细化留待测试策略文档）
+## 10. 测试架构与 CI/CD（响应 NFR-TEST-001/002、NFR-CICD-001、NFR-DEVPROC-001）
 
-采用测试金字塔，按语言使用各自生态的标准工具，遵循 TDD（先写测试）：
+### 10.1 测试金字塔
+
+按语言使用各自生态的标准工具，遵循 TDD（先写测试）：
 
 | 层级 | Go (`trading-core`, `bot-service`) | Rust (`md-gateway`) | C++ (`quant-core`) |
 |---|---|---|---|
 | 单元测试 | `testing` + `testify`，表驱动测试；风控规则、订单状态机为重点覆盖对象 | `cargo test`，交易所报文解析/归一化逻辑用固定报文样本做快照测试 | GoogleTest；指标计算对照已知参考值（如与 TA-Lib 输出比对） |
 | 集成测试 | `testcontainers-go` 拉起真实 PostgreSQL+TimescaleDB 做仓储层测试；用 mock 交易所 HTTP/WS server 测试 `ExchangeAdapter` 实现 | 用本地 mock WebSocket server 验证重连/心跳/缺口回填 | 用固定历史数据集验证回测撮合结果的确定性（同输入必须同输出，可重复） |
-| 端到端 | Docker Compose 拉起全部服务 + mock 交易所，跑通"信号→风控→模拟盘下单→订单状态"全链路 | — | — |
-| 关键不变式测试 | 每日开仓笔数上限（AC-3）、资金上限、熔断触发后拒绝新信号 等风控规则的边界用例必须逐条覆盖，一条 FR/NFR 对应至少一条测试 | 行情断线重连后数据无缺口 | 回测结果与"实盘同一套指标计算"数值一致性测试（防止 ADR-002 的风险重新出现） |
+| 端到端 | Docker Compose（`staging` 环境）拉起全部服务 + mock/Testnet 交易所，跑通"信号→风控→模拟盘下单→订单状态"全链路 | — | — |
+| 回归测试 | 维护一组固定场景用例（正常信号链路、风控拒绝、熔断触发、Bot 鉴权拒绝、`quant-core` 不可用降级等），每次部署到 `staging` 后自动重跑，防止已修复问题复现 | 同左，纳入同一回归套件 | 同左 |
+| 关键不变式测试 | 每日开仓笔数上限（AC-3）、资金上限、熔断触发后拒绝新信号等风控规则边界用例必须逐条覆盖，一条 FR/NFR 对应至少一条测试 | 行情断线重连后数据无缺口 | 回测结果与"实盘同一套指标计算"数值一致性测试（防止 ADR-002 的风险重新出现） |
+| **未来函数测试**（NFR-TEST-002） | — | — | 专项测试：用"故意在历史某时点提前暴露未来数据"的畸形测试集，断言回测结果必须检测/拒绝而非静默使用，防范 look-ahead bias（量化系统最容易产生且最难察觉的一类 bug） |
 
-CI：GitHub Actions（或等价工具）按语言矩阵跑 lint + test，PR 合并前必须全部通过（后续在项目仓库初始化时落地）。
+### 10.2 环境晋升流水线（结合第 8.4 节环境隔离）
+
+```
+本地开发(dev, 手动) --PR--> main 分支
+   --> GitHub Actions CI：按 Go/Rust/C++ 矩阵跑 lint + 单元测试（PR 合并前必须全绿）
+   --> 合并后 CD：构建镜像 --> 部署到 staging 环境（Bybit Testnet/OKX Demo）
+   --> 自动执行集成测试 + 回归测试套件
+   --> 人工 review 测试报告，确认后手动触发 production 环境配置升级（同一机器，仅切换 .env）
+```
+
+- 任何变更进入 `production` 前必须完整走过"单元测试 → 集成测试 → 回归测试"三层，且 `staging` 已用 Demo/Testnet 验证过，符合用户"测试环境先跑通"的要求。
+- `production` 从模拟盘切换到实盘仍需 AC-6 的二次人工确认，与代码发布流程是两个独立的关卡。
+
+### 10.3 代码托管与 GitHub Actions CI/CD（响应 NFR-CICD-001）
+
+- 代码托管在远程 **GitHub 仓库**（monorepo，含 `proto/` 见 ADR-008）；`main` 分支受保护，禁止直接 push，只能通过 PR 合并。
+- **CI workflow**：`push`/`pull_request` 触发，按语言矩阵（Go/Rust/C++）并行跑 `lint`（`golangci-lint`/`clippy`/`clang-tidy`）+ 单元测试 + `buf generate` 一致性校验（ADR-008）+ 依赖安全扫描（`govulncheck`/`cargo audit`/`vcpkg` 或 OWASP dependency-check，见《安全开发规范》）。
+- **CD workflow**：`main` 分支合并后触发，构建各服务 Docker 镜像 → 通过 **self-hosted runner**（部署在用户本地机器上，因为部署目标是本地机器而非公有云，GitHub 托管的 runner 无法直接访问本机）拉取镜像并部署到 `staging` → 自动跑集成/回归测试 → 测试报告通知（Telegram）→ 人工确认后手动执行"升级 production"的 workflow（`workflow_dispatch` 手动触发，不自动化，作为面向资金安全的人工关卡）。
+- 具体 workflow YAML 在项目代码骨架初始化阶段产出。
+
+### 10.4 Agentic 开发流程（响应 NFR-DEVPROC-001）
+
+开发与测试流程引入 AI Agent 分工，角色相互独立以形成有效的交叉检查：
+
+| 角色 | 职责 | 承接方式（Claude Code 场景） |
+|---|---|---|
+| **Dev Agent** | 按详细设计文档 + TDD 实现功能：先写测试后写实现 | 主会话或 `general-purpose` 子 Agent，产出代码 + 单元测试 |
+| **Review Agent** | 独立于 Dev Agent 的视角做代码审查（正确性、安全、简化、是否偏离详细设计） | 使用 `code-review` 技能（含正确性/简化/安全维度），不能是同一次实现过程中的"自我审查" |
+| **Test Agent** | 执行/补充集成测试与回归测试，验证覆盖率是否达到 NFR-TEST-001/002 的要求，在 `staging` 环境验证端到端场景 | 独立子 Agent 或 CI 流水线中的自动化测试阶段 |
+
+任何功能合并进 `main` 前必须完整走过这三个阶段，三个阶段的产出（测试结果、审查意见、覆盖率报告）需要留痕（PR 描述/CI 日志），具体协作细节在 `docs/standards/agentic-development-process.md` 中定义。
 
 ---
 
@@ -364,26 +464,44 @@ trait MarketDataAdapter {
 
 | NFR 编号 | 架构对应设计 |
 |---|---|
-| NFR-PERF-001 | LISTEN/NOTIFY 实时推送（ADR-003）+ Rust 高性能行情网关 |
-| NFR-PERF-002 | 策略引擎小时级调度 + `quant-core` 本地 gRPC（UDS，无网络往返）计算指标 |
+| NFR-PERF-001 | NATS JetStream 实时推送（ADR-003）+ Rust 高性能行情网关 |
+| NFR-PERF-002 | 策略引擎小时级调度 + `quant-core` 本地 gRPC（UDS，无网络往返）计算指标 + 重试/熔断兜底（4.2） |
 | NFR-REL-001 | `md-gateway` 内建重连/心跳（4.1） |
 | NFR-REL-002 | `internal/account` 对账机制（第 9 章） |
 | NFR-SEC-001~003 | 第 7 章安全架构 |
-| NFR-MAINT-001/002 | 第 11 章适配接口设计 + 各语言独立构建（第 10 章 CI） |
-| NFR-TEST-001 | 第 10 章测试架构 |
-| NFR-OBS-001 | 第 9 章结构化日志设计 |
-| NFR-COST-001 | ADR-001/003/004（避免不必要的微服务/中间件），第 8.2 资源预估 |
-| NFR-COMPLIANCE-001 | 模式切换二次确认（ADR-006 附近 + AC-6），看板风险提示（详细设计文档中定义具体文案位置） |
 | NFR-SEC-004 | ADR-005（Bot 操作复用唯一入口） |
+| NFR-SEC-005 | 密钥轮换流程见《安全开发规范》`docs/standards/security-standard.md` |
+| NFR-MAINT-001/002 | 第 11 章适配接口设计 + 各语言独立构建（第 10.3 章 CI） |
+| NFR-MAINT-003 | ADR-008（proto 契约管理） |
+| NFR-TEST-001 | 第 10.1 节测试金字塔 |
+| NFR-TEST-002 | 第 10.1 节"未来函数测试" |
+| NFR-OBS-001 | 第 9 章结构化日志设计 |
+| NFR-OBS-002 | 第 9 章 Prometheus `/metrics` 预留设计 |
+| NFR-OPS-001 | 第 8.5 节备份与灾难恢复 |
+| NFR-OPS-002 | 第 4.1/4.2 节 `rate_limiter` 设计 |
+| NFR-INFRA-001 | 第 8.4 节环境隔离 |
+| NFR-CICD-001 | 第 10.2/10.3 节环境晋升流水线与 GitHub Actions |
+| NFR-DEVPROC-001 | 第 10.4 节 Agentic 开发流程 |
+| NFR-COST-001 | ADR-001/003/004（避免不必要的微服务/重型中间件），第 8.2 资源预估 |
+| NFR-COMPLIANCE-001 | 模式切换二次确认（ADR-006 附近 + AC-6），看板风险提示（详细设计文档中定义具体文案位置） |
 
 ---
 
 ## 13. 风险与待决问题
 
-1. **跨语言 gRPC 契约维护成本**（ADR-002）：`trading-core` (Go) ↔ `quant-core` (C++) 的 Protobuf 契约变更需要双端同步升级，详细设计文档需明确契约版本管理方式（如是否引入 buf 做 schema 校验）。
-2. **`quant-core` 的失败降级策略未定**：若 `quant-core` 进程崩溃/无响应，小时级策略评估是否跳过本次评估、还是阻塞重试，需要在详细设计文档中定义超时与降级行为，避免影响 NFR-PERF-002。
-3. **模拟盘 Demo/Testnet 可用性差异**：Bybit/OKX 的 Testnet 环境行情深度、稳定性与实盘有差异，FR-OMS-003 的内置撮合模拟器作为兜底方案需要在详细设计文档中明确滑点模型的具体算法。
-4. **SRS 遗留的 3 个细节项**（AI 助手模型选型已在本文档默认采用 Claude API、云主机候选、模拟盘观察期时长）在详细设计/运维文档阶段进一步细化。
+### 13.1 已在 v0.2.0 中解决
+
+1. ~~跨语言 gRPC 契约维护成本~~ —— 已由 ADR-008 明确管理方案（monorepo + buf）。
+2. ~~`quant-core` 的失败降级策略未定~~ —— 已在第 4.2 节明确重试 3 次 + 跳过本次评估 + P0 告警的设计。
+3. ~~内置撮合模拟器的滑点模型算法~~ —— 已决策降级为 P2，MVP 不实现，不再是 v0.2.0 阶段的待决问题。
+
+### 13.2 仍待跟踪的风险
+
+1. **AI 策略的回测可复现性有限**（ADR-007）：`ai_advisory` 类型策略依赖实时 LLM 调用，历史回测无法精确复现彼时的模型输出，其准入标准无法完全套用 FR-BT-005 的传统量化红线，需要在详细设计阶段制定"以模拟盘观察期为主"的补充标准，且要向用户清晰传达这一限制。
+2. **NATS Outbox 一致性**（ADR-003）：`trading-core`/`md-gateway` 需要"先写 Postgres、再发布 JetStream"的原子性保证（Outbox 模式或等价机制），若实现不当可能出现写库成功但事件未发布的静默失配，需在详细设计文档中给出具体实现（如轮询 outbox 表 + 独立 publisher 协程）。
+3. **Self-hosted GitHub Actions runner 的安全边界**：runner 运行在用户本地机器上并持有部署到 `staging`/`production` 的权限，需要遵循《安全开发规范》中关于 runner 隔离、密钥注入方式的规定，避免 CI 配置成为攻击面。
+4. **Bybit/OKX Testnet 与实盘的行为差异**：Testnet 环境的行情深度、撮合延迟与实盘存在差异，FR-OMS-003 的模拟盘验证结果不能 100% 代表实盘表现，这是选择依赖 Demo/Testnet（而非自研本地撮合器）必须接受的已知局限，留待积累实盘/Demo 观察数据后重新评估（见 SRS FR-OMS-003）。
+5. **SRS 遗留的 2 个细节项**（云主机候选、模拟盘观察期时长）在详细设计/运维文档阶段进一步细化（AI 助手模型选型已确认默认 Claude API）。
 
 ---
 
@@ -399,8 +517,12 @@ trait MarketDataAdapter {
 8. `design/dashboard-api.md` —— REST/WebSocket 接口清单
 9. `design/bot-ai-assistant.md` —— Telegram 指令清单、Claude API 工具（Tool）定义、二次确认流程详设
 10. `design/database-schema.md` —— 完整 DDL、索引、TimescaleDB 策略、迁移工具选型（如 `golang-migrate`）
-11. `design/deployment.md` —— 完整 `docker-compose.yml`、环境变量清单、密钥管理操作手册
+11. `design/deployment.md` —— 完整 `docker-compose.yml`（含 NATS）、环境变量清单、密钥管理操作手册、dev/staging/production 配置差异
+12. `design/ai-strategy-lab.md` —— AI 策略挖掘离线工作流、`ai-advisory-strategy` 的 Prompt/工具设计、`strategy.kind` 差异化风控准入细则
+13. `design/ci-cd-and-environments.md` —— GitHub Actions workflow 定义、self-hosted runner 配置、环境晋升流水线细则
+
+同时需要落地 `docs/standards/` 下的工程规范文档（响应本次反馈第 2/3/8 项）：`go-development-standard.md`、`rust-development-standard.md`、`cpp-development-standard.md`、`security-standard.md`、`agentic-development-process.md`。
 
 ---
 
-*请 review 本文档。确认后我将按第 14 章清单开始编写各详细设计文档，并同步初始化项目代码骨架（多语言 monorepo 结构、CI 配置、TDD 测试框架脚手架）。*
+*请 review 本次修订（v0.2.0-draft）。确认后我将开始创建 `docs/standards/` 工程规范文档，随后按第 14 章清单编写各详细设计文档，并初始化项目代码骨架（多语言 monorepo 结构、`proto/` 目录、CI 配置、TDD 测试框架脚手架）。*

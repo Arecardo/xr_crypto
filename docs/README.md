@@ -5,12 +5,14 @@
 ## 文档体系与产出顺序
 
 1. **需求文档（SRS）** — [`requirements/SRS.md`](requirements/SRS.md)
-   定义系统范围、功能/非功能需求（`FR-xxx` / `NFR-xxx` 编号），是所有下游文档与测试用例的唯一依据。当前状态：**v0.2.0 已确认基线**。
+   定义系统范围、功能/非功能需求（`FR-xxx` / `NFR-xxx` 编号），是所有下游文档与测试用例的唯一依据。当前状态：**v0.3.0 已确认基线**。
 2. **架构设计文档（ARCHITECTURE）** — [`architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md)
-   基于 SRS 展开系统分层、服务拆分（Go/Rust/C++ 边界）、技术选型对比、数据库设计、部署拓扑。当前状态：**v0.1.0-draft，待用户 review**。
-3. **详细设计文档（Design Docs）** — `design/`（待创建）
-   按模块拆分（账户网关、行情网关、情绪分析、策略引擎、回测引擎、风控、OMS、看板），每份文档需回链 SRS 中的需求编号。
-4. **测试策略文档** — 待创建，定义单元/集成/端到端测试分层与 TDD 工作流。
+   基于 SRS 展开系统分层、服务拆分（Go/Rust/C++ 边界）、技术选型对比、数据库设计、部署拓扑。当前状态：**v0.2.0-draft，待用户 review**。
+3. **工程规范文档（Standards）** — [`standards/`](standards/)
+   与架构文档并行的落地规范：[Go 开发规范](standards/go-development-standard.md)、[Rust 开发规范](standards/rust-development-standard.md)、[C++ 开发规范](standards/cpp-development-standard.md)、[安全开发规范](standards/security-standard.md)、[Agentic 开发流程规范](standards/agentic-development-process.md)。
+4. **详细设计文档（Design Docs）** — `design/`（待创建）
+   按模块拆分（账户网关、行情网关、情绪分析、策略引擎、回测引擎、风控、OMS、看板、AI 策略挖掘），每份文档需回链 SRS 中的需求编号。
+5. **测试策略文档** — 待创建，定义单元/集成/端到端测试分层与 TDD 工作流。
 
 ## 追溯规则
 
@@ -22,6 +24,7 @@
 
 | 文档 | 状态 |
 |---|---|
-| SRS v0.2.0 | 已确认基线 |
-| 架构设计文档 v0.1.0-draft | 待用户 review |
+| SRS v0.3.0 | 已确认基线 |
+| 架构设计文档 v0.2.0-draft | 待用户 review |
+| 工程规范文档（standards/*） | v0.1.0，随架构文档一并待 review |
 | 详细设计文档 | 未开始 |
