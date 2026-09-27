@@ -12,7 +12,7 @@
 ## 1. 版本与工具链
 
 - 标准：**C++20**（利用 concepts、ranges 简化数值/指标计算代码）。
-- 构建系统：CMake（≥ 3.20），依赖管理用 `vcpkg`（或 `conan`，详细设计阶段二选一并固定），禁止手工下载/提交第三方库源码到仓库。
+- 构建系统：**CMake**（≥ 3.20）。依赖管理：**vcpkg**（已确定，通过 `vcpkg.json` manifest 模式声明依赖，CI 中缓存 vcpkg 编译产物加速构建），禁止手工下载/提交第三方库源码到仓库。
 - 强制工具（CI 阻断项）：`clang-format`（格式化，配置文件基于 Google 风格微调）、`clang-tidy`（静态检查，开启 `bugprone-*`、`cppcoreguidelines-*`、`performance-*` 检查组）、`ctest`（测试执行）、依赖漏洞扫描（`vcpkg` 的 `x-audit` 或等价工具）。
 
 ## 2. 内存与所有权

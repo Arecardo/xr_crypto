@@ -3,9 +3,9 @@
 | 项目 | 内容 |
 |---|---|
 | 文档编号 | DOC-ARCH-001 |
-| 版本 | v0.2.0-draft |
-| 状态 | 待评审 (Draft / Pending Review) |
-| 上游文档 | [需求规格说明书 SRS v0.3.0](../requirements/SRS.md) |
+| 版本 | v1.0.0 |
+| 状态 | **已确认基线 (Baselined)** |
+| 上游文档 | [需求规格说明书 SRS v0.4.0](../requirements/SRS.md) |
 | 下游文档 | [详细设计文档](../design/README.md)（待创建） |
 | 最近更新 | 2026-09-27 |
 
@@ -15,12 +15,13 @@
 > |---|---|---|
 > | v0.1.0-draft | 2026-09-26 | 初稿，待用户 review |
 > | v0.2.0-draft | 2026-09-27 | 响应用户 11 项反馈：ADR-003 改为 NATS JetStream；新增 ADR-007（AI 参与策略挖掘/信号生成的原则）、ADR-008（proto 契约管理）；quant-core 重试/熔断设计；OMS 内置撮合模拟器降级 P2；预留 Prometheus 指标端点；新增环境隔离/CI-CD/备份/限流设计 |
+> | v1.0.0 | 2026-09-27 | 用户完成最终 review，无遗留意见：新增 NTP 时钟同步设计、告警分级（P0/P1/P2）、合约规格变更监控的未来扩展说明；C++ 依赖管理最终确定为 vcpkg。**文档基线阶段（M0）完成，转为正式基线**，下一步进入详细设计文档与代码骨架阶段 |
 
 ---
 
 ## 1. 文档目的与阅读方法
 
-本文档基于 [SRS v0.3.0](../requirements/SRS.md) 展开系统架构设计，回答"如何满足需求"：系统分几个部署单元、每个单元用什么语言实现、单元之间如何通信、数据如何存储、如何保证安全与可观测性。
+本文档基于 [SRS v0.4.0](../requirements/SRS.md) 展开系统架构设计，回答"如何满足需求"：系统分几个部署单元、每个单元用什么语言实现、单元之间如何通信、数据如何存储、如何保证安全与可观测性。
 
 阅读约定：
 
@@ -213,7 +214,7 @@ graph TB
 
 对外接口：gRPC over Unix Domain Socket（`/var/run/quant-core.sock`），Protobuf 契约在详细设计文档中定义，主要 RPC：`ComputeIndicators`、`RunBacktest`、`RunParameterSweep`。
 
-技术选型：C++20、gRPC C++、Protobuf、`libpqxx`（读取 TimescaleDB 历史数据）、线程池（`std::thread`/`taskflow` 视详设阶段评估）。
+技术选型：C++20、CMake（构建系统）、**vcpkg**（依赖管理，已确定，不再是"CMake+vcpkg 或 conan 二选一"）、gRPC C++、Protobuf、`libpqxx`（读取 TimescaleDB 历史数据）、线程池（`std::thread`/`taskflow` 视详设阶段评估）。
 
 ### 4.4 `bot-service`（Go）—— Telegram Bot 与 AI 智能体助手
 
@@ -236,6 +237,10 @@ graph TB
 - 技术选型：React + TypeScript + Vite，图表使用 `lightweight-charts`（K 线/净值曲线）或详细设计阶段确定的替代方案，状态管理用 React Query（REST 轮询/缓存）+ 原生 WebSocket（实时推送）。
 - 构建为静态资源，由 Nginx 容器托管，反向代理 `/api` 到 `trading-core`。
 - 不做移动端专门适配（见 ADR-006 / FR-UI-009）。
+
+### 4.6 未来扩展部署单元（P2，不纳入当前部署拓扑）
+
+- **`contract-watcher`（Go，FR-SYS-004，M8）**：独立的轻量 Go 服务，定期检查 Bybit/OKX/Binance 的合约规格接口与官方公告（最小下单量、tick size、杠杆倍数等变更），发现变更时发布 P1 级告警。设计为独立进程而非塞进 `trading-core`，是因为它的职责（监控外部信息源）与核心交易循环完全解耦、故障域独立，即使该服务挂掉也不应影响下单链路；但当前优先级低于核心交易链路，MVP 阶段不实现，也不出现在第 8.1 节的 Docker Compose 拓扑中。
 
 ---
 
@@ -369,6 +374,12 @@ services:
 - **恢复演练**：至少每季度做一次恢复演练（在 `dev` 环境用最近一份备份重建数据库并验证数据完整性），演练记录写入运维文档。
 - **严重级别**：账户余额/持仓/订单等交易状态数据丢失按**最高严重级别事故**处理，优先级高于功能开发。
 
+### 8.6 时钟同步（响应 NFR-OPS-003）
+
+- 部署主机启用系统级 NTP 客户端（如 `chrony` 或 `systemd-timesyncd`），保证宿主机时钟本身是准的；容器默认继承宿主机时钟，不在容器内单独跑 NTP 客户端。
+- `trading-core` 增加一个轻量定时检查（默认每小时，与策略评估同频率）：查询一个可信 NTP 服务器（或对比多个交易所行情时间戳的服务器时间）与本机时钟的偏差，超过阈值（默认 500ms，可配置）时触发 **P1 级告警**（见第 9 章告警分级）——因为小时级 K 线边界对齐、订单时间戳、审计日志排序都依赖准确的系统时钟，时钟漂移是容易被忽视但影响数据正确性的风险点。
+- 该检查逻辑归属 `internal/platform`（Go），不新增独立部署单元。
+
 ---
 
 ## 9. 可观测性与运维
@@ -382,6 +393,19 @@ services:
 | 告警链路 | 各模块通过 `internal/eventbus` 发布到 NATS JetStream（`ops.alert_event` 同时落库） → `bot-service` 持久化订阅 → Telegram 推送（FR-SYS-001），断线重启不丢告警（见 ADR-003） |
 | NFR-OPS-001 备份与灾难恢复 | 见第 8.5 节 |
 | NFR-OPS-002 交易所限流保护 | 见第 4.1/4.2 节的 `rate_limiter` 设计 |
+| NFR-OPS-003 时钟同步 | 见第 8.6 节 |
+
+### 9.1 告警分级（响应 FR-SYS-001）
+
+`ops.alert_event` 落库时打上严重级别标签，`bot-service` 据此决定 Telegram 推送方式（如 P0 用 `@everyone`/加急格式 + 无免打扰，P1/P2 走常规推送，可支持免打扰时段）：
+
+| 级别 | 定义 | 示例事件 |
+|---|---|---|
+| **P0（最高，需立刻处理）** | 涉及资金/持仓安全或系统对市场"失明"的场景 | 对账不一致（本地持仓与交易所不符）、`quant-core` 连续多个周期不可用（4.2 节）、紧急停止已触发、交易所 API Key 疑似失效/权限异常 |
+| **P1（重要，需关注）** | 影响单次操作但不代表系统性风险 | 行情源断线重连、多数据源价格偏离告警（FR-MKT-004）、订单超时撤单、时钟偏差超阈值（8.6 节）、未来的合约规格变更监控（FR-SYS-004） |
+| **P2（一般提醒）** | 日常信息性通知 | 常规风控拒绝信号、策略参数变更、每日运行状态汇总 |
+
+具体"事件类型 → 级别"的完整映射表在详细设计文档（`design/bot-ai-assistant.md`）中维护，新增告警事件时必须显式声明级别，不允许默认降级为 P2 以规避设计。
 
 ---
 
@@ -415,7 +439,7 @@ services:
 
 ### 10.3 代码托管与 GitHub Actions CI/CD（响应 NFR-CICD-001）
 
-- 代码托管在远程 **GitHub 仓库**（monorepo，含 `proto/` 见 ADR-008）；`main` 分支受保护，禁止直接 push，只能通过 PR 合并。
+- 代码托管在远程 **GitHub 仓库**（monorepo，含 `proto/` 见 ADR-008）；仓库由用户在正式进入代码实现前自行创建（含命名、公开/私有、账号/组织归属），本阶段不由系统自动创建。`main` 分支受保护，禁止直接 push，只能通过 PR 合并。
 - **CI workflow**：`push`/`pull_request` 触发，按语言矩阵（Go/Rust/C++）并行跑 `lint`（`golangci-lint`/`clippy`/`clang-tidy`）+ 单元测试 + `buf generate` 一致性校验（ADR-008）+ 依赖安全扫描（`govulncheck`/`cargo audit`/`vcpkg` 或 OWASP dependency-check，见《安全开发规范》）。
 - **CD workflow**：`main` 分支合并后触发，构建各服务 Docker 镜像 → 通过 **self-hosted runner**（部署在用户本地机器上，因为部署目标是本地机器而非公有云，GitHub 托管的 runner 无法直接访问本机）拉取镜像并部署到 `staging` → 自动跑集成/回归测试 → 测试报告通知（Telegram）→ 人工确认后手动执行"升级 production"的 workflow（`workflow_dispatch` 手动触发，不自动化，作为面向资金安全的人工关卡）。
 - 具体 workflow YAML 在项目代码骨架初始化阶段产出。
@@ -479,6 +503,7 @@ trait MarketDataAdapter {
 | NFR-OBS-002 | 第 9 章 Prometheus `/metrics` 预留设计 |
 | NFR-OPS-001 | 第 8.5 节备份与灾难恢复 |
 | NFR-OPS-002 | 第 4.1/4.2 节 `rate_limiter` 设计 |
+| NFR-OPS-003 | 第 8.6 节时钟同步设计 |
 | NFR-INFRA-001 | 第 8.4 节环境隔离 |
 | NFR-CICD-001 | 第 10.2/10.3 节环境晋升流水线与 GitHub Actions |
 | NFR-DEVPROC-001 | 第 10.4 节 Agentic 开发流程 |
@@ -521,8 +546,8 @@ trait MarketDataAdapter {
 12. `design/ai-strategy-lab.md` —— AI 策略挖掘离线工作流、`ai-advisory-strategy` 的 Prompt/工具设计、`strategy.kind` 差异化风控准入细则
 13. `design/ci-cd-and-environments.md` —— GitHub Actions workflow 定义、self-hosted runner 配置、环境晋升流水线细则
 
-同时需要落地 `docs/standards/` 下的工程规范文档（响应本次反馈第 2/3/8 项）：`go-development-standard.md`、`rust-development-standard.md`、`cpp-development-standard.md`、`security-standard.md`、`agentic-development-process.md`。
+`docs/standards/` 下的工程规范文档（Go/Rust/C++/安全/Agentic 开发流程）已随本文档一并完成并通过 review。
 
 ---
 
-*请 review 本次修订（v0.2.0-draft）。确认后我将开始创建 `docs/standards/` 工程规范文档，随后按第 14 章清单编写各详细设计文档，并初始化项目代码骨架（多语言 monorepo 结构、`proto/` 目录、CI 配置、TDD 测试框架脚手架）。*
+*本文档（v1.0.0）与 `docs/standards/` 工程规范文档已通过用户最终 review，文档基线阶段（M0）完成。下一步：按第 14 章清单编写各详细设计文档，并初始化项目代码骨架（多语言 monorepo 结构、`proto/` 目录、CI 配置、TDD 测试框架脚手架）；GitHub 远程仓库由用户在进入代码实现前自行创建。*
