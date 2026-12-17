@@ -33,4 +33,4 @@ export HTTPS_PROXY=http://127.0.0.1:7890
 go test -race ./...
 ```
 
-设计见 [`docs/superpowers/specs/`](docs/superpowers/specs/)。
+开发流程见 [开发指导](docs/DEVELOPMENT.md),设计见 [`docs/superpowers/specs/`](docs/superpowers/specs/)。
