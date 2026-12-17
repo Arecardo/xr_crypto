@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -90,7 +89,8 @@ func TestBackfillsLaterPrices(t *testing.T) {
 
 func TestGatherOrdersAndRules(t *testing.T) {
 	now := at(17, 9, 0)
-	rules := filepath.Join(t.TempDir(), "rules.md")
+	text, rulesErr := "", error(nil)
+	rules := func() (string, error) { return text, rulesErr }
 	acc := Account{Configured: true, PositionsAt: now, OrdersAt: now, Orders: []bybit.Order{{Symbol: "SOLUSDT", TriggerPrice: "9"}}}
 	gather := func() (Snapshot, error) {
 		return NewGather(marketServer(t), "ANTUSDT", rules, func() Account { return acc }, func() time.Time { return now })(context.Background())
@@ -98,18 +98,17 @@ func TestGatherOrdersAndRules(t *testing.T) {
 
 	s, err := gather()
 	if err != nil || s.Rules != "" || len(s.Orders) != 1 || len(s.Markets) != 2 {
-		t.Fatalf("no rules file: %+v %v", s, err)
+		t.Fatalf("no rules: %+v %v", s, err)
 	}
-	os.WriteFile(rules, []byte("杠杆不超过 20 倍\n"), 0o600)
-	if s, err = gather(); err != nil || s.Rules != "杠杆不超过 20 倍" {
+	text = "杠杆不超过 20 倍"
+	if s, err = gather(); err != nil || s.Rules != text {
 		t.Errorf("rules = %q %v", s.Rules, err)
 	}
-	os.Remove(rules)
-	os.Mkdir(rules, 0o700)
+	rulesErr = errors.New("broken")
 	if _, err = gather(); err == nil {
 		t.Error("unreadable rules must stop generation")
 	}
-	os.Remove(rules)
+	rulesErr = nil
 
 	acc.OrdersError = "retCode 10016"
 	if _, err = gather(); err == nil || errors.Is(err, ErrNotReady) {

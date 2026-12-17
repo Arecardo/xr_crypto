@@ -16,6 +16,7 @@ import (
 
 	"github.com/Arecardo/xr_crypto/internal/advisor"
 	"github.com/Arecardo/xr_crypto/internal/bybit"
+	"github.com/Arecardo/xr_crypto/internal/rules"
 	"github.com/Arecardo/xr_crypto/internal/web"
 )
 
@@ -47,10 +48,11 @@ func main() {
 	go stream.Run(ctx)
 	go account.Run(ctx, accountEvery)
 
-	assistant := newAssistant(symbol, account.View)
+	store := &rules.Store{Path: env("RULES_FILE", "data/rules.json")}
+	assistant := newAssistant(symbol, account.View, store)
 	go assistant.Run(ctx)
 
-	srv := &http.Server{Addr: addr, Handler: web.Handler(stream.Latest, account.View, assistant.View), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: web.Handler(stream.Latest, account.View, assistant.View, store), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		srv.Close()
@@ -70,7 +72,7 @@ func env(name, fallback string) string {
 
 // newAssistant wires the scheduled suggestions. Claude credentials are read by
 // the SDK from the environment (ANTHROPIC_API_KEY).
-func newAssistant(symbol string, account func() web.AccountView) *advisor.Advisor {
+func newAssistant(symbol string, account func() web.AccountView, store *rules.Store) *advisor.Advisor {
 	times, err := advisor.ParseTimes(env("ADVICE_TIMES", "08:00,14:00,20:00"))
 	if err != nil {
 		log.Fatalf("ADVICE_TIMES: %v", err)
@@ -93,7 +95,7 @@ func newAssistant(symbol string, account func() web.AccountView) *advisor.Adviso
 	return advisor.New(advisor.Config{
 		Times:   times,
 		Path:    env("ADVICE_FILE", "data/advice.json"),
-		Gather:  advisor.NewGather(market, symbol, env("RULES_FILE", "data/rules.md"), current, time.Now),
+		Gather:  advisor.NewGather(market, symbol, store.Text, current, time.Now),
 		PriceAt: market.PriceAt,
 		Analyst: advisor.NewClaude(anthropic.NewClient(), model),
 	})

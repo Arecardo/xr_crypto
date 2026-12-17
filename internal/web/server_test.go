@@ -6,12 +6,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/Arecardo/xr_crypto/internal/advisor"
 	"github.com/Arecardo/xr_crypto/internal/bybit"
+	"github.com/Arecardo/xr_crypto/internal/rules"
 )
 
 func testServer(t *testing.T) *httptest.Server {
@@ -19,7 +21,7 @@ func testServer(t *testing.T) *httptest.Server {
 	quote := func() bybit.Quote {
 		return bybit.Quote{Ticker: bybit.Ticker{Symbol: "ANTUSDT", LastPrice: "133.65"}, Connected: true}
 	}
-	srv := httptest.NewServer(Handler(quote, NewAccount(nil).View, testAdvice))
+	srv := httptest.NewServer(Handler(quote, NewAccount(nil).View, testAdvice, &rules.Store{Path: filepath.Join(t.TempDir(), "rules.json")}))
 	t.Cleanup(srv.Close)
 	return srv
 }

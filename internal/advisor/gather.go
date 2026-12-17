@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/Arecardo/xr_crypto/internal/bybit"
@@ -46,12 +43,12 @@ type Snapshot struct {
 	Funding        []bybit.FundingCoin `json:"fundingWallet,omitempty"`
 	Markets        []Market            `json:"markets"`
 	Orders         []bybit.Order       `json:"orders"`
-	Rules          string              `json:"rules,omitempty"` // written by the user
+	Rules          string              `json:"rules,omitempty"` // set by the user
 }
 
 // NewGather reads market data for symbol and every contract held or with an
-// open order. rulesPath may name a file that does not exist.
-func NewGather(market *bybit.Client, symbol, rulesPath string, account func() Account, now func() time.Time) Gather {
+// open order. rules returns the user's trading rules and may be nil.
+func NewGather(market *bybit.Client, symbol string, rules func() (string, error), account func() Account, now func() time.Time) Gather {
 	return func(ctx context.Context) (Snapshot, error) {
 		acc := account()
 		s := Snapshot{Now: now(), Positions: []bybit.Position{}, Orders: []bybit.Order{}}
@@ -61,12 +58,11 @@ func NewGather(market *bybit.Client, symbol, rulesPath string, account func() Ac
 				symbols = append(symbols, sym)
 			}
 		}
-		if rulesPath != "" {
-			rules, err := os.ReadFile(rulesPath)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return s, fmt.Errorf("读取交易规则失败: %w", err)
+		if rules != nil {
+			var err error
+			if s.Rules, err = rules(); err != nil {
+				return s, err
 			}
-			s.Rules = strings.TrimSpace(string(rules))
 		}
 		if acc.Configured {
 			// An unreadable position list must never look like "no positions".
