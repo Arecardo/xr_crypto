@@ -40,17 +40,24 @@ var held = Snapshot{PositionsKnown: true, Positions: []bybit.Position{{Symbol: "
 
 const goodReply = `{"summary":"ok","items":[{"symbol":"BTCUSDT","action":"持有","reason":"r","levels":"l","risk":"k"},{"symbol":"ANTUSDT","action":"观望","reason":"r","levels":"l","risk":"k"}]}`
 
+func withRules() Snapshot {
+	s := held
+	s.Rules = "只设了20倍"
+	s.Orders = []bybit.Order{{Symbol: "BTCUSDT", TriggerPrice: "TRIGGER-9"}}
+	return s
+}
+
 func TestClaudeRequestAndParse(t *testing.T) {
 	var request string
 	var header http.Header
-	advice, model, err := fakeClaude(t, "end_turn", goodReply, &request, &header)(context.Background(), held)
+	advice, model, err := fakeClaude(t, "end_turn", goodReply, &request, &header)(context.Background(), withRules())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if model != "claude-opus-5-5" || advice.Summary != "ok" || len(advice.Items) != 2 || advice.Items[0].Action != "持有" {
 		t.Errorf("model %s advice %+v", model, advice)
 	}
-	for _, want := range []string{`"model":"claude-opus-5-5"`, `"fallbacks":"default"`, `"json_schema"`, `"effort":"high"`, `BTCUSDT`} {
+	for _, want := range []string{`positionsKnown`, `只设了20倍`, `TRIGGER-9`, `"model":"claude-opus-5-5"`, `"fallbacks":"default"`, `"json_schema"`, `"effort":"high"`, `BTCUSDT`} {
 		if !strings.Contains(request, want) {
 			t.Errorf("request lacks %s", want)
 		}

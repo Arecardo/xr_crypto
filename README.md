@@ -1,6 +1,6 @@
 # xr_crypto
 
-自底向上构建的加密货币交易系统。当前只有第一步:一个本机只读网页控制台,显示 Bybit 的 ANTUSDT 永续实时行情、账户资产和 USDT 永续持仓;右侧 AI 助手每天三次给出操作建议。
+自底向上构建的加密货币交易系统。当前只有第一步:一个本机只读网页控制台,显示 Bybit 的 ANTUSDT 永续实时行情、账户资产、USDT 永续持仓和挂单;右侧 AI 助手每天三次给出操作建议。
 
 ## 运行
 
@@ -32,7 +32,10 @@ read -rs "ANTHROPIC_API_KEY?Claude API Key: "; echo; export ANTHROPIC_API_KEY
 - 默认本机时间 08:00、14:00、20:00 生成(`ADVICE_TIMES` 可改)。启动时如果最近一个时段还没有建议,会立即补一次。
 - 默认模型 `claude-opus-5-5`(`ADVICE_MODEL` 可改)。
 - 记录保存在 `data/advice.json`。
-- **持仓和账户资产会发送给 Anthropic**;API key 和 secret 不会发送。
+- **持仓、挂单、账户资产和交易规则会发送给 Anthropic**;API key 和 secret 不会发送。
+- 色点:绿 = 开仓/加仓(含开空),灰 = 持有/观望,红 = 减仓/平仓。
+- 交易规则写在 `data/rules.md`(`RULES_FILE` 可改),每次生成时读取,不进仓库。
+- 每条建议在 6 小时和 24 小时后回填价格,和"不操作"比较方向(不计金额和手续费)。
 - 建议仅供参考,程序不会下单。
 
 ## 安全

@@ -12,6 +12,8 @@
   article { border-top: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
   article p { margin: 4px 0; }
   .item { margin: 8px 0 0 8px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+  .dot.open { background: var(--up); } .dot.close { background: var(--down); }
   @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } aside { position: static; max-height: none; } }
   h1 { font-size: 18px; } h2 { font-size: 15px; margin: 24px 0 8px; }
   .price { font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -53,12 +55,18 @@
 <h2>USDT 永续持仓</h2>
 <div id="positionsNote" class="muted"></div>
 <div class="scroll" id="positionsTable"></div>
+
+<h2>当前挂单(含条件单、止盈止损)</h2>
+<div id="ordersNote" class="muted"></div>
+<div class="scroll" id="ordersTable"></div>
 </main>
 
 <aside>
   <h2>AI 助手</h2>
   <div class="muted">AI 生成,仅供参考;不会自动下单。</div>
+  <div class="muted"><span class="dot open"></span>开仓/加仓 <span class="dot"></span>持有/观望 <span class="dot close"></span>减仓/平仓</div>
   <div id="adviceNote" class="muted">加载中…</div>
+  <div id="adviceScore" class="muted"></div>
   <div id="adviceList"></div>
 </aside>
 </div>
@@ -73,6 +81,10 @@ const el = (tag, text, cls) => {
   return e;
 };
 const show = v => (v === undefined || v === null || v === "") ? "-" : v;
+const price = v => Number(v) ? v : "-"; // Bybit sends "" or "0" for unset
+const orderKinds = {TakeProfit: "止盈", StopLoss: "止损", TrailingStop: "追踪止损",
+  PartialTakeProfit: "部分止盈", PartialStopLoss: "部分止损", Stop: "条件单"};
+const actionColor = {"开多": "open", "开空": "open", "加仓": "open", "减仓": "close", "平仓": "close"};
 const sign = v => Number(v) > 0 ? "up" : Number(v) < 0 ? "down" : "";
 const percent = v => v ? (Number(v) * 100).toFixed(4) + "%" : "-";
 const time = t => t && !t.startsWith("0001") ? new Date(t).toLocaleTimeString() : null;
@@ -123,7 +135,7 @@ function render({quote, account}) {
     ["资金费率", percent(q.fundingRate)],
   ]);
 
-  const {configured, wallet, funding, positions} = account;
+  const {configured, wallet, funding, positions, orders} = account;
 
   if (section("wallet", wallet, configured)) {
     const w = wallet.data;
@@ -145,15 +157,50 @@ function render({quote, account}) {
   }
 
   if (section("positions", positions, configured)) {
-    table("positionsTable", ["合约", "方向", "数量", "开仓均价", "标记价", "持仓价值", "未实现盈亏", "杠杆", "强平价"],
+    table("positionsTable", ["合约", "方向", "数量", "开仓均价", "标记价", "持仓价值", "未实现盈亏", "杠杆", "强平价", "止盈", "止损", "追踪止损"],
       (positions.data || []).map(p => [p.symbol,
         [p.side === "Buy" ? "多" : p.side === "Sell" ? "空" : p.side, p.side === "Buy" ? "up" : "down"],
-        p.size, p.avgPrice, p.markPrice, p.positionValue, [p.unrealisedPnl, sign(p.unrealisedPnl)], p.leverage, p.liqPrice]),
+        p.size, p.avgPrice, p.markPrice, p.positionValue, [p.unrealisedPnl, sign(p.unrealisedPnl)], p.leverage, p.liqPrice, price(p.takeProfit), price(p.stopLoss), price(p.trailingStop)]),
       "当前没有持仓");
+  }
+
+  if (section("orders", orders, configured)) {
+    table("ordersTable", ["合约", "方向", "类型", "触发价", "委托价", "数量", "只减仓"],
+      (orders.data || []).map(o => [o.symbol, o.side === "Buy" ? "买入" : "卖出",
+        orderKinds[o.stopOrderType] || (o.stopOrderType && o.stopOrderType !== "UNKNOWN" ? o.stopOrderType : "普通委托"),
+        price(o.triggerPrice), o.orderType === "Market" ? "市价" : price(o.price),
+        Number(o.qty) === 0 ? "全部仓位" : o.qty, o.reduceOnly ? "是" : "否"]),
+      "没有挂单");
   }
 }
 
 const day = t => new Date(t).toLocaleString([], {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
+
+// verdict compares following a suggestion with doing nothing, by direction only.
+function verdict(t, change) {
+  if (change === null || change === undefined || t.exposure === null) return "";
+  if (t.exposure === 0) return "同不操作";
+  const v = t.exposure * change;
+  return v > 0 ? "优于不操作" : v < 0 ? "不如不操作" : "持平";
+}
+
+function outcome(t) {
+  const part = (label, change) => {
+    if (change === null || change === undefined) return label + " 待定";
+    const v = verdict(t, change);
+    return label + " " + (change > 0 ? "+" : "") + (change * 100).toFixed(2) + "%" + (v ? "(" + v + ")" : "");
+  };
+  return "建议时 " + t.price + " · " + part("6h", t.change6h) + " · " + part("24h", t.change24h);
+}
+
+function renderScore(records) {
+  const count = key => {
+    const all = records.flatMap(r => (r.tracks || []).map(t => verdict(t, t[key])));
+    return "优 " + all.filter(v => v === "优于不操作").length + " / 差 " + all.filter(v => v === "不如不操作").length;
+  };
+  $("adviceScore").textContent = records.length
+    ? "和不操作比:6h " + count("change6h") + ",24h " + count("change24h") + "(只看方向,不计手续费)" : "";
+}
 
 function renderAdvice({records, error, running, next}) {
   const note = $("adviceNote"), latest = records && records[0];
@@ -161,12 +208,14 @@ function renderAdvice({records, error, running, next}) {
   note.textContent = running ? "正在生成…"
     : error ? "生成失败:" + error + (latest ? ";下面是 " + day(latest.at) + " 的旧建议" : "")
     : "下次生成 " + day(next);
+  renderScore(records || []);
   $("adviceList").replaceChildren(...(records || []).map(r => {
     const a = el("article");
     a.append(el("b", day(r.at)), el("span", " " + r.model, "muted"), el("p", r.summary));
-    for (const i of r.items || []) {
-      const d = el("div", undefined, "item");
-      d.append(el("b", i.symbol + " · " + i.action), el("p", i.reason), el("p", "价位:" + i.levels), el("p", "风险:" + i.risk, "muted"));
+    for (const [n, i] of (r.items || []).entries()) {
+      const d = el("div", undefined, "item"), t = r.tracks && r.tracks[n];
+      d.append(el("span", undefined, "dot " + (actionColor[i.action] || "")), el("b", i.symbol + " · " + i.action), el("p", i.reason), el("p", "价位:" + i.levels), el("p", "风险:" + i.risk, "muted"));
+      if (t && t.price) d.append(el("p", outcome(t), "muted"));
       a.append(d);
     }
     return a;

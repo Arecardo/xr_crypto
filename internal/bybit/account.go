@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 )
 
 // Amounts stay as Bybit's strings: they are only displayed, never computed with.
@@ -40,6 +41,25 @@ type Position struct {
 	UnrealisedPnl string `json:"unrealisedPnl"`
 	Leverage      string `json:"leverage"`
 	LiqPrice      string `json:"liqPrice"`
+	TakeProfit    string `json:"takeProfit"`
+	StopLoss      string `json:"stopLoss"`
+	TrailingStop  string `json:"trailingStop"`
+}
+
+// Order is an unfilled order, including conditional and take-profit/stop-loss ones.
+type Order struct {
+	Symbol        string `json:"symbol"`
+	Side          string `json:"side"`
+	OrderType     string `json:"orderType"`
+	StopOrderType string `json:"stopOrderType"`
+	Price         string `json:"price"`
+	Qty           string `json:"qty"`
+	TriggerPrice  string `json:"triggerPrice"`
+	TakeProfit    string `json:"takeProfit"`
+	StopLoss      string `json:"stopLoss"`
+	ReduceOnly    bool   `json:"reduceOnly"`
+	OrderStatus   string `json:"orderStatus"`
+	CreatedTime   string `json:"createdTime"`
 }
 
 // CheckReadOnly fails closed: anything but readOnly == 1 is rejected.
@@ -77,25 +97,36 @@ func (c *Client) FundingCoins(ctx context.Context) ([]FundingCoin, error) {
 	return res.Balance, err
 }
 
-func (c *Client) Positions(ctx context.Context) ([]Position, error) {
-	params := url.Values{"category": {"linear"}, "settleCoin": {"USDT"}, "limit": {"200"}}
-	var all []Position
+// pages reads every page of a linear USDT list.
+func pages[T any](ctx context.Context, c *Client, path, limit string) ([]T, error) {
+	params := url.Values{"category": {"linear"}, "settleCoin": {"USDT"}, "limit": {limit}}
+	var all []T
 	for {
 		var res struct {
-			List           []Position `json:"list"`
-			NextPageCursor string     `json:"nextPageCursor"`
+			List           []T    `json:"list"`
+			NextPageCursor string `json:"nextPageCursor"`
 		}
-		if err := c.get(ctx, "/v5/position/list", params, &res); err != nil {
+		if err := c.get(ctx, path, params, &res); err != nil {
 			return nil, err
 		}
-		for _, p := range res.List {
-			if p.Size != "" && p.Size != "0" {
-				all = append(all, p)
-			}
+		all = append(all, res.List...)
+		// Bybit sends the cursor already URL-encoded; Encode would encode it again.
+		cursor, err := url.PathUnescape(res.NextPageCursor)
+		if err != nil {
+			return nil, err
 		}
-		if res.NextPageCursor == "" || res.NextPageCursor == params.Get("cursor") {
+		if cursor == "" || cursor == params.Get("cursor") {
 			return all, nil
 		}
-		params.Set("cursor", res.NextPageCursor)
+		params.Set("cursor", cursor)
 	}
+}
+
+func (c *Client) Positions(ctx context.Context) ([]Position, error) {
+	all, err := pages[Position](ctx, c, "/v5/position/list", "200")
+	return slices.DeleteFunc(all, func(p Position) bool { return p.Size == "" || p.Size == "0" }), err
+}
+
+func (c *Client) OpenOrders(ctx context.Context) ([]Order, error) {
+	return pages[Order](ctx, c, "/v5/order/realtime", "50")
 }

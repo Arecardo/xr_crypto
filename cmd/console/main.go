@@ -82,6 +82,7 @@ func newAssistant(symbol string, account func() web.AccountView) *advisor.Adviso
 			Configured: v.Configured,
 			Positions:  v.Positions.Data, PositionsAt: v.Positions.UpdatedAt, PositionsError: v.Positions.Error,
 			Funding: v.Funding.Data,
+			Orders:  v.Orders.Data, OrdersAt: v.Orders.UpdatedAt, OrdersError: v.Orders.Error,
 		}
 		if !v.Wallet.UpdatedAt.IsZero() {
 			a.Wallet = &v.Wallet.Data
@@ -92,7 +93,8 @@ func newAssistant(symbol string, account func() web.AccountView) *advisor.Adviso
 	return advisor.New(advisor.Config{
 		Times:   times,
 		Path:    env("ADVICE_FILE", "data/advice.json"),
-		Gather:  advisor.NewGather(market, symbol, current, time.Now),
+		Gather:  advisor.NewGather(market, symbol, env("RULES_FILE", "data/rules.md"), current, time.Now),
+		PriceAt: market.PriceAt,
 		Analyst: advisor.NewClaude(anthropic.NewClient(), model),
 	})
 }
