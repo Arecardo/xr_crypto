@@ -34,7 +34,7 @@ read -rs "ANTHROPIC_API_KEY?Claude API Key: "; echo; export ANTHROPIC_API_KEY
 - 记录保存在 `data/advice.json`。
 - **持仓、挂单、账户资产和交易规则会发送给 Anthropic**;API key 和 secret 不会发送。
 - 色点:绿 = 开仓/加仓(含开空),灰 = 持有/观望,红 = 减仓/平仓。
-- 交易规则在页面下方"交易规则"区域查看和修改,存在 `data/rules.json`(`RULES_FILE` 可改),不进仓库,下次生成时生效。
+- 页面分"交易""账户""交易规则"三个页签,AI 助手固定在右侧。交易规则在"交易规则"页签查看和修改,存在 `data/rules.json`(`RULES_FILE` 可改),不进仓库,下次生成时生效。
 - 每条建议在 6 小时和 24 小时后回填价格,和"不操作"比较方向(不计金额和手续费)。
 - 建议仅供参考,程序不会下单。
 
