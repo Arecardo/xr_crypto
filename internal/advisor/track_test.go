@@ -93,7 +93,7 @@ func TestGatherOrdersAndRules(t *testing.T) {
 	rules := func() (string, error) { return text, rulesErr }
 	acc := Account{Configured: true, PositionsAt: now, OrdersAt: now, Orders: []bybit.Order{{Symbol: "SOLUSDT", TriggerPrice: "9"}}}
 	gather := func() (Snapshot, error) {
-		return NewGather(marketServer(t), "ANTUSDT", rules, func() Account { return acc }, func() time.Time { return now })(context.Background())
+		return NewGather(marketServer(t), "ANTUSDT", rules, nil, func() Account { return acc }, func() time.Time { return now })(context.Background())
 	}
 
 	s, err := gather()

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Arecardo/xr_crypto/internal/advisor"
 	"github.com/Arecardo/xr_crypto/internal/bybit"
+	"github.com/Arecardo/xr_crypto/internal/check"
 	"github.com/Arecardo/xr_crypto/internal/rules"
 	"github.com/Arecardo/xr_crypto/internal/web"
 )
@@ -93,9 +94,11 @@ func newAssistant(symbol string, account func() web.AccountView, store *rules.St
 	}
 	market := bybit.NewClient(bybit.MainnetREST, "", "")
 	return advisor.New(advisor.Config{
-		Times:   times,
-		Path:    env("ADVICE_FILE", "data/advice.json"),
-		Gather:  advisor.NewGather(market, symbol, store.Text, current, time.Now),
+		Times: times,
+		Path:  env("ADVICE_FILE", "data/advice.json"),
+		Gather: advisor.NewGather(market, symbol, store.Text, func() []check.Result {
+			return web.Checks(store, account(), time.Now()).Results
+		}, current, time.Now),
 		PriceAt: market.PriceAt,
 		Analyst: advisor.NewClaude(anthropic.NewClient(), model),
 	})

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Arecardo/xr_crypto/internal/bybit"
+	"github.com/Arecardo/xr_crypto/internal/check"
 )
 
 // ErrNotReady means the account has not been read yet; try again shortly.
@@ -44,11 +45,13 @@ type Snapshot struct {
 	Markets        []Market            `json:"markets"`
 	Orders         []bybit.Order       `json:"orders"`
 	Rules          string              `json:"rules,omitempty"` // set by the user
+	Checks         []check.Result      `json:"checks,omitempty"`
 }
 
 // NewGather reads market data for symbol and every contract held or with an
-// open order. rules returns the user's trading rules and may be nil.
-func NewGather(market *bybit.Client, symbol string, rules func() (string, error), account func() Account, now func() time.Time) Gather {
+// open order. rules returns the user's trading rules and checks the program's
+// verdicts on them; either may be nil.
+func NewGather(market *bybit.Client, symbol string, rules func() (string, error), checks func() []check.Result, account func() Account, now func() time.Time) Gather {
 	return func(ctx context.Context) (Snapshot, error) {
 		acc := account()
 		s := Snapshot{Now: now(), Positions: []bybit.Position{}, Orders: []bybit.Order{}}
@@ -65,6 +68,9 @@ func NewGather(market *bybit.Client, symbol string, rules func() (string, error)
 			}
 		}
 		if acc.Configured {
+			if checks != nil {
+				s.Checks = checks()
+			}
 			// An unreadable position list must never look like "no positions".
 			if acc.PositionsError != "" {
 				return s, fmt.Errorf("持仓查询失败,暂不生成建议: %s", acc.PositionsError)

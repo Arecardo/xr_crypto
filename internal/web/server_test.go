@@ -90,16 +90,16 @@ func TestRefreshKeepsLastDataOnError(t *testing.T) {
 	a := NewAccount(fakeBybit(t, "1", &fail, &calls))
 	a.Refresh(context.Background())
 	first := a.View()
-	if !first.Configured || first.Wallet.Data.TotalEquity != "100" || len(first.Positions.Data) != 1 || len(first.Funding.Data) != 1 || len(first.Orders.Data) != 1 || first.Wallet.Error != "" {
+	if !first.Configured || first.Wallet.Data.TotalEquity != "100" || len(first.Positions.Data) != 1 || len(first.Funding.Data) != 1 || len(first.Orders.Data) != 1 || len(first.Trades.Data.Executions) != 1 || len(first.Trades.Data.ClosedPnl) != 1 || first.Wallet.Error != "" {
 		t.Fatalf("first = %+v", first)
 	}
 	fail.Store(true)
 	a.Refresh(context.Background())
 	v := a.View()
-	if v.Wallet.Data.TotalEquity != "100" || len(v.Positions.Data) != 1 || len(v.Funding.Data) != 1 || len(v.Orders.Data) != 1 {
+	if v.Wallet.Data.TotalEquity != "100" || len(v.Positions.Data) != 1 || len(v.Funding.Data) != 1 || len(v.Orders.Data) != 1 || len(v.Trades.Data.Executions) != 1 {
 		t.Errorf("data lost: %+v", v)
 	}
-	for name, e := range map[string]string{"wallet": v.Wallet.Error, "funding": v.Funding.Error, "positions": v.Positions.Error, "orders": v.Orders.Error} {
+	for name, e := range map[string]string{"wallet": v.Wallet.Error, "funding": v.Funding.Error, "positions": v.Positions.Error, "orders": v.Orders.Error, "trades": v.Trades.Error} {
 		if !strings.Contains(e, "10016") {
 			t.Errorf("%s error = %q", name, e)
 		}
@@ -119,7 +119,7 @@ func TestNotReadOnlyNeverQueriesAccount(t *testing.T) {
 		t.Errorf("account endpoints called %d times", calls.Load())
 	}
 	v := a.View()
-	for _, e := range []string{v.Wallet.Error, v.Funding.Error, v.Positions.Error, v.Orders.Error} {
+	for _, e := range []string{v.Wallet.Error, v.Funding.Error, v.Positions.Error, v.Orders.Error, v.Trades.Error} {
 		if !strings.Contains(e, "只读") {
 			t.Errorf("error = %q", e)
 		}
