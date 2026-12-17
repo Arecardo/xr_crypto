@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bybit 控制台</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --muted: #888; --up: #12a150; --down: #e5484d; --warn: #d97706; }
+  body { font: 14px/1.5 -apple-system, "PingFang SC", sans-serif; max-width: 960px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 18px; } h2 { font-size: 15px; margin: 24px 0 8px; }
+  .price { font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stale .price { color: var(--muted); text-decoration: line-through; }
+  .stats { display: flex; flex-wrap: wrap; gap: 8px 32px; }
+  .stats b { display: block; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .muted, .stats span { color: var(--muted); }
+  .warn { color: var(--warn); }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+</style>
+</head>
+<body>
+<h1>Bybit 只读控制台</h1>
+<div id="offline" class="warn">正在连接本地服务…</div>
+
+<section id="market">
+  <h2 id="symbol">行情</h2>
+  <div class="price" id="last">-</div>
+  <div id="marketNote" class="muted"></div>
+  <div class="stats" id="quoteStats"></div>
+</section>
+
+<h2>统一账户</h2>
+<div id="walletNote" class="muted"></div>
+<div class="stats" id="walletStats"></div>
+<div class="scroll" id="walletTable"></div>
+
+<h2>资金账户</h2>
+<div id="fundingNote" class="muted"></div>
+<div class="scroll" id="fundingTable"></div>
+
+<h2>USDT 永续持仓</h2>
+<div id="positionsNote" class="muted"></div>
+<div class="scroll" id="positionsTable"></div>
+
+<script>
+// All exchange data is written with textContent, never as HTML.
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+};
+const show = v => (v === undefined || v === null || v === "") ? "-" : v;
+const sign = v => Number(v) > 0 ? "up" : Number(v) < 0 ? "down" : "";
+const percent = v => v ? (Number(v) * 100).toFixed(4) + "%" : "-";
+const time = t => t && !t.startsWith("0001") ? new Date(t).toLocaleTimeString() : null;
+
+function stats(id, items) {
+  $(id).replaceChildren(...items.map(([label, value, cls]) => {
+    const d = el("div");
+    d.append(el("span", label), el("b", show(value), cls));
+    return d;
+  }));
+}
+
+function table(id, heads, rows, empty) {
+  if (!rows.length) { $(id).replaceChildren(el("div", empty, "muted")); return; }
+  const t = el("table"), head = el("tr");
+  head.append(...heads.map(h => el("th", h)));
+  t.append(head, ...rows.map(cells => {
+    const tr = el("tr");
+    tr.append(...cells.map(c => Array.isArray(c) ? el("td", show(c[0]), c[1]) : el("td", show(c))));
+    return tr;
+  }));
+  $(id).replaceChildren(t);
+}
+
+// note reports the section state and returns whether there is data to draw.
+function section(name, s, configured) {
+  const note = $(name + "Note"), at = time(s.updatedAt);
+  note.className = s.error ? "warn" : "muted";
+  if (!configured) note.textContent = "未配置 API key(BYBIT_API_KEY、BYBIT_API_SECRET)";
+  else if (s.error) note.textContent = "查询失败:" + s.error + (at ? ";下面是 " + at + " 的数据" : "");
+  else note.textContent = at ? "更新于 " + at : "查询中…";
+  return Boolean(at);
+}
+
+function render({quote, account}) {
+  const q = quote.ticker, at = time(quote.updatedAt);
+  $("market").className = quote.connected ? "" : "stale";
+  $("symbol").textContent = q.symbol ? q.symbol + " 永续行情" : "行情";
+  $("last").textContent = show(q.lastPrice);
+  $("marketNote").className = quote.connected ? "muted" : "warn";
+  $("marketNote").textContent = quote.connected ? "实时,最后更新 " + at
+    : at ? "行情已中断,最后更新 " + at : "行情未连接";
+  stats("quoteStats", [
+    ["标记价", q.markPrice],
+    ["24h 涨跌", percent(q.price24hPcnt), sign(q.price24hPcnt)],
+    ["24h 最高", q.highPrice24h],
+    ["24h 最低", q.lowPrice24h],
+    ["资金费率", percent(q.fundingRate)],
+  ]);
+
+  const {configured, wallet, funding, positions} = account;
+
+  if (section("wallet", wallet, configured)) {
+    const w = wallet.data;
+    stats("walletStats", [
+      ["总权益 (USD)", w.totalEquity],
+      ["可用余额", w.totalAvailableBalance],
+      ["钱包余额", w.totalWalletBalance],
+      ["合约未实现盈亏", w.totalPerpUPL, sign(w.totalPerpUPL)],
+    ]);
+    table("walletTable", ["币种", "权益", "钱包余额", "USD 价值", "未实现盈亏"],
+      (w.coin || []).map(c => [c.coin, c.equity, c.walletBalance, c.usdValue, [c.unrealisedPnl, sign(c.unrealisedPnl)]]),
+      "没有资产");
+  }
+
+  if (section("funding", funding, configured)) {
+    table("fundingTable", ["币种", "余额", "可划转"],
+      (funding.data || []).filter(c => Number(c.walletBalance) !== 0).map(c => [c.coin, c.walletBalance, c.transferBalance]),
+      "没有资产");
+  }
+
+  if (section("positions", positions, configured)) {
+    table("positionsTable", ["合约", "方向", "数量", "开仓均价", "标记价", "持仓价值", "未实现盈亏", "杠杆", "强平价"],
+      (positions.data || []).map(p => [p.symbol,
+        [p.side === "Buy" ? "多" : p.side === "Sell" ? "空" : p.side, p.side === "Buy" ? "up" : "down"],
+        p.size, p.avgPrice, p.markPrice, p.positionValue, [p.unrealisedPnl, sign(p.unrealisedPnl)], p.leverage, p.liqPrice]),
+      "当前没有持仓");
+  }
+}
+
+const events = new EventSource("/events");
+events.onmessage = e => { $("offline").textContent = ""; render(JSON.parse(e.data)); };
+events.onerror = () => {
+  $("offline").textContent = "与本地服务断开,页面数据已过期";
+  $("market").className = "stale";
+};
+</script>
+</body>
+</html>

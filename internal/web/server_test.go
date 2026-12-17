@@ -1,0 +1,124 @@
+package web
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/Arecardo/xr_crypto/internal/bybit"
+)
+
+func testServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	quote := func() bybit.Quote {
+		return bybit.Quote{Ticker: bybit.Ticker{Symbol: "ANTUSDT", LastPrice: "133.65"}, Connected: true}
+	}
+	srv := httptest.NewServer(Handler(quote, NewAccount(nil).View))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func get(t *testing.T, url, host string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	req.Host = host
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestRejectsForeignHost(t *testing.T) {
+	srv := testServer(t)
+	for _, path := range []string{"/", "/events"} {
+		for host, want := range map[string]int{"evil.example": 403, "evil.example:8080": 403, "127.0.0.1:8080": 200, "localhost:8080": 200} {
+			if got := get(t, srv.URL+path, host).StatusCode; got != want {
+				t.Errorf("%s Host %s = %d, want %d", path, host, got, want)
+			}
+		}
+	}
+}
+
+func TestEventsCarryState(t *testing.T) {
+	resp := get(t, testServer(t).URL+"/events", "localhost:8080")
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Errorf("content type = %s", ct)
+	}
+	line, err := bufio.NewReader(resp.Body).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"data: ", `"lastPrice":"133.65"`, `"configured":false`} {
+		if !strings.Contains(line, want) {
+			t.Errorf("event lacks %s: %s", want, line)
+		}
+	}
+}
+
+// fakeBybit answers the account endpoints; fail makes every data endpoint error.
+func fakeBybit(t *testing.T, readOnly string, fail *atomic.Bool, dataCalls *atomic.Int32) *bybit.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v5/user/query-api" {
+			io.WriteString(w, `{"retCode":0,"result":{"readOnly":`+readOnly+`}}`)
+			return
+		}
+		dataCalls.Add(1)
+		if fail.Load() {
+			io.WriteString(w, `{"retCode":10016,"retMsg":"server busy"}`)
+			return
+		}
+		io.WriteString(w, `{"retCode":0,"result":{"list":[{"totalEquity":"100","symbol":"ANTUSDT","size":"2"}],"balance":[{"coin":"USDT","walletBalance":"5"}]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	return bybit.NewClient(srv.URL, "k", "s")
+}
+
+func TestRefreshKeepsLastDataOnError(t *testing.T) {
+	var fail atomic.Bool
+	var calls atomic.Int32
+	a := NewAccount(fakeBybit(t, "1", &fail, &calls))
+	a.Refresh(context.Background())
+	first := a.View()
+	if !first.Configured || first.Wallet.Data.TotalEquity != "100" || len(first.Positions.Data) != 1 || len(first.Funding.Data) != 1 || first.Wallet.Error != "" {
+		t.Fatalf("first = %+v", first)
+	}
+	fail.Store(true)
+	a.Refresh(context.Background())
+	v := a.View()
+	if v.Wallet.Data.TotalEquity != "100" || len(v.Positions.Data) != 1 || len(v.Funding.Data) != 1 {
+		t.Errorf("data lost: %+v", v)
+	}
+	for name, e := range map[string]string{"wallet": v.Wallet.Error, "funding": v.Funding.Error, "positions": v.Positions.Error} {
+		if !strings.Contains(e, "10016") {
+			t.Errorf("%s error = %q", name, e)
+		}
+	}
+	if !v.Wallet.UpdatedAt.Equal(first.Wallet.UpdatedAt) {
+		t.Errorf("UpdatedAt must stay at last success")
+	}
+}
+
+func TestNotReadOnlyNeverQueriesAccount(t *testing.T) {
+	var fail atomic.Bool
+	var calls atomic.Int32
+	a := NewAccount(fakeBybit(t, "0", &fail, &calls))
+	a.Refresh(context.Background())
+	a.Refresh(context.Background())
+	if calls.Load() != 0 {
+		t.Errorf("account endpoints called %d times", calls.Load())
+	}
+	v := a.View()
+	for _, e := range []string{v.Wallet.Error, v.Funding.Error, v.Positions.Error} {
+		if !strings.Contains(e, "只读") {
+			t.Errorf("error = %q", e)
+		}
+	}
+}
