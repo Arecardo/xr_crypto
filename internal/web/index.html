@@ -57,6 +57,8 @@
   .rule { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .rule input[type="number"] { width: 80px; margin: 0 6px; }
   .rule input[type="text"] { flex: 1; min-width: 0; }
+  .check { display: flex; gap: 8px; align-items: baseline; padding: 8px 0; border-top: 1px solid var(--line); }
+  .check .dot { flex: none; background: var(--warn); } .check .dot.ok { background: var(--up); } .check .dot.violated { background: var(--down); }
   .rule.off span { color: var(--muted); text-decoration: line-through; }
   #rulePanels > div > button { margin-top: 12px; }
 </style>
@@ -76,6 +78,12 @@
 </nav>
 
 <div id="view-trade" class="view">
+  <section class="card">
+    <h2>规则检查</h2>
+    <div id="checkSummary" class="muted">查询中…</div>
+    <div id="checkList"></div>
+  </section>
+
   <section id="market" class="card">
     <h2 id="symbol">行情</h2>
     <div class="price" id="last">-</div>
@@ -115,7 +123,7 @@
 <div id="view-rules" class="view" hidden>
   <section class="card">
     <h2>交易规则</h2>
-    <div class="muted">发给 AI 作为要求,程序不会据此拦截交易。开仓次数和当天亏损无法核对。保存后下次生成建议时生效。</div>
+    <div class="muted">内置规则由程序实时检查,结果在“交易”页;自定义规则只发给 AI。程序不会据此拦截交易。保存后检查立即生效。</div>
     <div class="tabs" id="ruleTabs" role="tablist"></div>
     <form id="ruleForm">
       <div id="rulePanels"></div>
@@ -185,7 +193,31 @@ function section(name, s, configured) {
   return Boolean(at);
 }
 
-function render({quote, account}) {
+const checkOrder = {violated: 0, unknown: 1, ok: 2};
+
+// Passing rules are folded into one line so problems stand out.
+function renderChecks({results, error}) {
+  const count = status => results.filter(r => r.status === status).length;
+  const bad = count("violated"), unsure = count("unknown"), good = count("ok");
+  const summary = $("checkSummary");
+  summary.className = error || unsure ? "warn" : "muted";
+  if (bad) summary.className = "down";
+  summary.textContent = error ? "无法检查:" + error
+    : !results.length ? "没有启用的内置规则"
+    : [bad && "违反 " + bad + " 条", unsure && "无法检查 " + unsure + " 条", "通过 " + good + " 条"].filter(Boolean).join(",");
+  $("checkList").replaceChildren(...results.filter(r => r.status !== "ok")
+    .sort((a, b) => checkOrder[a.status] - checkOrder[b.status])
+    .map(r => {
+      const row = el("div", undefined, "check"), text = el("div");
+      text.append(el("b", (r.status === "violated" ? "违反:" : "无法检查:") + r.rule),
+        ...r.details.map(d => el("div", d, "muted")));
+      row.append(el("span", undefined, "dot " + r.status), text);
+      return row;
+    }));
+}
+
+function render({quote, account, checks}) {
+  renderChecks(checks);
   const q = quote.ticker, at = time(quote.updatedAt);
   $("market").classList.toggle("stale", !quote.connected);
   $("symbol").textContent = q.symbol ? q.symbol + " 永续行情" : "行情";
@@ -425,6 +457,9 @@ events.onmessage = e => { $("offline").textContent = ""; render(JSON.parse(e.dat
 events.onerror = () => {
   $("offline").textContent = "与本地服务断开,页面数据已过期";
   $("market").classList.add("stale");
+  $("checkSummary").textContent = "与本地服务断开,规则检查已停止";
+  $("checkSummary").className = "warn";
+  $("checkList").replaceChildren();
 };
 </script>
 </body>

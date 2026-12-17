@@ -97,9 +97,13 @@ func (c *Client) FundingCoins(ctx context.Context) ([]FundingCoin, error) {
 	return res.Balance, err
 }
 
-// pages reads every page of a linear USDT list.
-func pages[T any](ctx context.Context, c *Client, path, limit string) ([]T, error) {
-	params := url.Values{"category": {"linear"}, "settleCoin": {"USDT"}, "limit": {limit}}
+// openParams selects everything currently open in linear USDT contracts.
+func openParams(limit string) url.Values {
+	return url.Values{"category": {"linear"}, "settleCoin": {"USDT"}, "limit": {limit}}
+}
+
+// pages reads every page of a list.
+func pages[T any](ctx context.Context, c *Client, path string, params url.Values) ([]T, error) {
 	var all []T
 	for {
 		var res struct {
@@ -123,10 +127,10 @@ func pages[T any](ctx context.Context, c *Client, path, limit string) ([]T, erro
 }
 
 func (c *Client) Positions(ctx context.Context) ([]Position, error) {
-	all, err := pages[Position](ctx, c, "/v5/position/list", "200")
+	all, err := pages[Position](ctx, c, "/v5/position/list", openParams("200"))
 	return slices.DeleteFunc(all, func(p Position) bool { return p.Size == "" || p.Size == "0" }), err
 }
 
 func (c *Client) OpenOrders(ctx context.Context) ([]Order, error) {
-	return pages[Order](ctx, c, "/v5/order/realtime", "50")
+	return pages[Order](ctx, c, "/v5/order/realtime", openParams("50"))
 }

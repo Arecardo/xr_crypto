@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Arecardo/xr_crypto/internal/bybit"
+	"github.com/Arecardo/xr_crypto/internal/check"
 )
 
 var threeSlots = []Slot{{8, 0}, {14, 0}, {20, 0}}
@@ -181,7 +182,7 @@ func TestGatherRefusesUnknownPositions(t *testing.T) {
 		"failing":    {Account{Configured: true, PositionsAt: now, PositionsError: "retCode 10003"}, false},
 		"stale":      {Account{Configured: true, PositionsAt: now.Add(-time.Hour)}, true},
 	} {
-		_, err := NewGather(marketServer(t), "ANTUSDT", nil, func() Account { return tc.acc }, func() time.Time { return now })(context.Background())
+		_, err := NewGather(marketServer(t), "ANTUSDT", nil, nil, func() Account { return tc.acc }, func() time.Time { return now })(context.Background())
 		if err == nil || errors.Is(err, ErrNotReady) != tc.notReady {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -192,7 +193,8 @@ func TestGatherSymbols(t *testing.T) {
 	now := at(17, 9, 0)
 	acc := Account{Configured: true, PositionsAt: now, OrdersAt: now, Positions: []bybit.Position{{Symbol: "BTCUSDT", Size: "1"}, {Symbol: "ANTUSDT", Size: "1"}},
 		Wallet: &bybit.Wallet{TotalEquity: "100"}}
-	s, err := NewGather(marketServer(t), "ANTUSDT", nil, func() Account { return acc }, func() time.Time { return now })(context.Background())
+	checks := func() []check.Result { return []check.Result{{ID: "stop_required", Status: check.Violated}} }
+	s, err := NewGather(marketServer(t), "ANTUSDT", nil, checks, func() Account { return acc }, func() time.Time { return now })(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +205,10 @@ func TestGatherSymbols(t *testing.T) {
 	if !strings.Contains(string(b), `"totalEquity":"100"`) {
 		t.Errorf("payload lacks equity: %s", b)
 	}
-	u, err := NewGather(marketServer(t), "ANTUSDT", nil, func() Account { return Account{} }, func() time.Time { return now })(context.Background())
+	if !strings.Contains(string(b), `"status":"violated"`) {
+		t.Errorf("payload lacks rule checks: %s", b)
+	}
+	u, err := NewGather(marketServer(t), "ANTUSDT", nil, nil, func() Account { return Account{} }, func() time.Time { return now })(context.Background())
 	if err != nil || u.PositionsKnown || len(u.Markets) != 1 {
 		t.Errorf("unconfigured = %+v %v", u, err)
 	}

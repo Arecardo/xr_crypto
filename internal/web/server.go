@@ -43,10 +43,12 @@ func Handler(quote func() bybit.Quote, account func() AccountView, advice func()
 		t := time.NewTicker(pushEvery)
 		defer t.Stop()
 		for {
+			view := account()
 			data, err := json.Marshal(struct {
 				Quote   bybit.Quote `json:"quote"`
 				Account AccountView `json:"account"`
-			}{quote(), account()})
+				Checks  RuleReport  `json:"checks"`
+			}{quote(), view, Checks(store, view, time.Now())})
 			if err != nil {
 				return
 			}

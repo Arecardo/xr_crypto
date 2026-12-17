@@ -1,5 +1,5 @@
-// Package rules holds the trading rules the user sets for themselves. They are
-// sent to the model; nothing here enforces them.
+// Package rules holds the trading rules the user sets for themselves. Nothing
+// enforces them: package check reports on them and the model is told them.
 package rules
 
 import (
@@ -102,6 +102,11 @@ func (s *Store) View() (View, error) {
 	return v, nil
 }
 
+// Text is the rule with its value filled in.
+func (r Rule) Text() string {
+	return strings.Replace(r.Template, "{}", strconv.FormatFloat(r.Value, 'f', -1, 64), 1)
+}
+
 // Text lists the enabled rules, numbered, for the model.
 func (s *Store) Text() (string, error) {
 	v, err := s.View()
@@ -112,7 +117,7 @@ func (s *Store) Text() (string, error) {
 	add := func(text string) { lines = append(lines, fmt.Sprintf("%d. %s", len(lines)+1, text)) }
 	for _, r := range v.Rules {
 		if r.Enabled {
-			add(strings.Replace(r.Template, "{}", strconv.FormatFloat(r.Value, 'f', -1, 64), 1))
+			add(r.Text())
 		}
 	}
 	for _, c := range v.Custom {
