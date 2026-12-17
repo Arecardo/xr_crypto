@@ -5,76 +5,125 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bybit 控制台</title>
 <style>
-  :root { color-scheme: light dark; --line: #8884; --muted: #888; --up: #12a150; --down: #e5484d; --warn: #d97706; }
-  body { font: 14px/1.5 -apple-system, "PingFang SC", sans-serif; max-width: 1360px; margin: 0 auto; padding: 16px; }
+  :root {
+    color-scheme: light dark;
+    --bg: #faf9f5; --card: #fff; --text: #191918; --muted: #73726c; --line: #e8e6dc; --soft: #f0eee6;
+    --accent: #c6613f; --up: #3d8a52; --down: #c4453a; --warn: #a86412;
+    --serif: "Iowan Old Style", Georgia, "Songti SC", serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1f1e1d; --card: #262624; --text: #f0eee6; --muted: #a3a19a; --line: #3a3936; --soft: #30302e;
+      --accent: #d97757; --up: #5fbf78; --down: #e8736a; --warn: #e0a458; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; }
+  .page { max-width: 1400px; margin: 0 auto; padding: 24px; }
+  h1, h2, h3, .price { font-family: var(--serif); font-weight: 500; }
+  h1 { font-size: 26px; margin: 0; } h2 { font-size: 18px; margin: 0 0 8px; } h3 { font-size: 15px; margin: 24px 0 8px; }
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
   .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; align-items: start; }
-  aside { border: 1px solid var(--line); border-radius: 8px; padding: 0 12px 12px; position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
-  article { border-top: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
+  .card, aside { background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+  .card { padding: 20px; margin-bottom: 16px; }
+  aside { padding: 16px; position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
+  nav { display: inline-flex; gap: 4px; background: var(--soft); border-radius: 12px; padding: 4px; margin-bottom: 16px; }
+  nav a { color: var(--muted); text-decoration: none; padding: 6px 20px; border-radius: 9px; }
+  nav a[aria-current="page"] { background: var(--card); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px #0002; }
+  article { border-top: 1px solid var(--line); padding: 12px 0 4px; margin-top: 12px; overflow-wrap: anywhere; }
   article p { margin: 4px 0; }
-  .item { margin: 8px 0 0 8px; }
-  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+  .item { margin-top: 10px; padding: 10px 12px; background: var(--soft); border-radius: 10px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: #9a988f; }
   .dot.open { background: var(--up); } .dot.close { background: var(--down); }
-  @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } aside { position: static; max-height: none; } }
-  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 8px; flex-wrap: wrap; }
-  .tabs button { border: 0; background: none; font: inherit; color: var(--muted); padding: 6px 12px; cursor: pointer; border-bottom: 2px solid transparent; }
-  .tabs button[aria-selected="true"] { color: inherit; border-bottom-color: currentColor; font-weight: 600; }
-  .rule { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
-  .rule input[type="number"] { width: 72px; font: inherit; }
-  .rule input[type="text"] { flex: 1; font: inherit; }
-  .rule.off span { color: var(--muted); text-decoration: line-through; }
-  h1 { font-size: 18px; } h2 { font-size: 15px; margin: 24px 0 8px; }
-  .price { font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  @media (max-width: 900px) { .page { padding: 16px; } .layout { grid-template-columns: minmax(0, 1fr); } aside { position: static; max-height: none; } }
+  .price { font-size: 48px; line-height: 1.2; font-variant-numeric: tabular-nums; }
   .stale .price { color: var(--muted); text-decoration: line-through; }
-  .stats { display: flex; flex-wrap: wrap; gap: 8px 32px; }
-  .stats b { display: block; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stats { display: flex; flex-wrap: wrap; gap: 12px 40px; margin-top: 8px; }
+  .stats b { display: block; font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; }
   .muted, .stats span { color: var(--muted); }
   .warn { color: var(--warn); }
   .up { color: var(--up); } .down { color: var(--down); }
   .scroll { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  th:first-child, td:first-child { text-align: left; }
-  th { color: var(--muted); font-weight: 500; }
+  th, td { text-align: right; padding: 8px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  tr:last-child td { border-bottom: 0; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0; }
+  button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 9px; padding: 5px 14px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .tabs button[aria-selected="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
+  #ruleSave { background: var(--accent); border-color: var(--accent); color: #fff; margin: 16px 8px 0 0; }
+  input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; accent-color: var(--accent); }
+  .rule { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .rule input[type="number"] { width: 80px; margin: 0 6px; }
+  .rule input[type="text"] { flex: 1; min-width: 0; }
+  .rule.off span { color: var(--muted); text-decoration: line-through; }
+  #rulePanels > div > button { margin-top: 12px; }
 </style>
 </head>
 <body>
-<h1>Bybit 只读控制台</h1>
-<div id="offline" class="warn">正在连接本地服务…</div>
+<div class="page">
+<header>
+  <h1>Bybit 只读控制台</h1>
+  <div id="offline" class="warn">正在连接本地服务…</div>
+</header>
 <div class="layout">
 <main>
+<nav>
+  <a href="#trade">交易</a>
+  <a href="#account">账户</a>
+  <a href="#rules">交易规则</a>
+</nav>
 
-<section id="market">
-  <h2 id="symbol">行情</h2>
-  <div class="price" id="last">-</div>
-  <div id="marketNote" class="muted"></div>
-  <div class="stats" id="quoteStats"></div>
-</section>
+<div id="view-trade" class="view">
+  <section id="market" class="card">
+    <h2 id="symbol">行情</h2>
+    <div class="price" id="last">-</div>
+    <div id="marketNote" class="muted"></div>
+    <div class="stats" id="quoteStats"></div>
+  </section>
 
-<h2>统一账户</h2>
-<div id="walletNote" class="muted"></div>
-<div class="stats" id="walletStats"></div>
-<div class="scroll" id="walletTable"></div>
+  <section class="card">
+    <h2>USDT 永续持仓</h2>
+    <div id="positionsNote" class="muted"></div>
+    <div class="scroll" id="positionsTable"></div>
+  </section>
 
-<h2>资金账户</h2>
-<div id="fundingNote" class="muted"></div>
-<div class="scroll" id="fundingTable"></div>
+  <section class="card">
+    <h2>当前挂单(含条件单、止盈止损)</h2>
+    <div id="ordersNote" class="muted"></div>
+    <div class="scroll" id="ordersTable"></div>
+  </section>
+</div>
 
-<h2>USDT 永续持仓</h2>
-<div id="positionsNote" class="muted"></div>
-<div class="scroll" id="positionsTable"></div>
+<div id="view-account" class="view" hidden>
+  <section class="card">
+    <h2>统一账户</h2>
+    <div id="walletNote" class="muted"></div>
+    <div class="stats" id="walletStats"></div>
+    <h3>资产</h3>
+    <div class="scroll" id="walletTable"></div>
+  </section>
 
-<h2>当前挂单(含条件单、止盈止损)</h2>
-<div id="ordersNote" class="muted"></div>
-<div class="scroll" id="ordersTable"></div>
+  <section class="card">
+    <h2>资金账户</h2>
+    <div id="fundingNote" class="muted"></div>
+    <div class="scroll" id="fundingTable"></div>
+  </section>
+</div>
 
-<h2>交易规则</h2>
-<div class="muted">发给 AI 作为要求,程序不会据此拦截交易。开仓次数和当天亏损无法核对。保存后下次生成建议时生效。</div>
-<div class="tabs" id="ruleTabs" role="tablist"></div>
-<form id="ruleForm">
-  <div id="rulePanels"></div>
-  <button type="submit" id="ruleSave" disabled>保存</button>
-  <span id="ruleNote" class="muted">加载中…</span>
-</form>
+<div id="view-rules" class="view" hidden>
+  <section class="card">
+    <h2>交易规则</h2>
+    <div class="muted">发给 AI 作为要求,程序不会据此拦截交易。开仓次数和当天亏损无法核对。保存后下次生成建议时生效。</div>
+    <div class="tabs" id="ruleTabs" role="tablist"></div>
+    <form id="ruleForm">
+      <div id="rulePanels"></div>
+      <button type="submit" id="ruleSave" disabled>保存</button>
+      <span id="ruleNote" class="muted">加载中…</span>
+    </form>
+  </section>
+</div>
 </main>
 
 <aside>
@@ -85,6 +134,7 @@
   <div id="adviceScore" class="muted"></div>
   <div id="adviceList"></div>
 </aside>
+</div>
 </div>
 
 <script>
@@ -137,7 +187,7 @@ function section(name, s, configured) {
 
 function render({quote, account}) {
   const q = quote.ticker, at = time(quote.updatedAt);
-  $("market").className = quote.connected ? "" : "stale";
+  $("market").classList.toggle("stale", !quote.connected);
   $("symbol").textContent = q.symbol ? q.symbol + " 永续行情" : "行情";
   $("last").textContent = show(q.lastPrice);
   $("marketNote").className = quote.connected ? "muted" : "warn";
@@ -353,6 +403,20 @@ async function loadAdvice() {
     $("adviceNote").textContent = "读取建议失败,下面的内容可能已过期";
   }
 }
+// The tab lives in the address, so a reload stays on it.
+function showView() {
+  const links = [...document.querySelectorAll("nav a")];
+  const current = links.find(a => a.hash === location.hash) || links[0];
+  for (const a of links) {
+    const on = a === current;
+    if (on) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+    $("view-" + a.hash.slice(1)).hidden = !on;
+  }
+}
+window.addEventListener("hashchange", showView);
+showView();
+
 loadAdvice();
 setInterval(loadAdvice, 15000);
 
@@ -360,7 +424,7 @@ const events = new EventSource("/events");
 events.onmessage = e => { $("offline").textContent = ""; render(JSON.parse(e.data)); };
 events.onerror = () => {
   $("offline").textContent = "与本地服务断开,页面数据已过期";
-  $("market").className = "stale";
+  $("market").classList.add("stale");
 };
 </script>
 </body>
