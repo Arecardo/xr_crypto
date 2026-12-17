@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Arecardo/xr_crypto/internal/advisor"
 	"github.com/Arecardo/xr_crypto/internal/bybit"
 )
 
@@ -16,12 +17,18 @@ var indexHTML []byte
 
 const pushEvery = time.Second
 
-// Handler serves the page at / and pushes state over SSE at /events.
-func Handler(quote func() bybit.Quote, account func() AccountView) http.Handler {
+// Handler serves the page at /, pushes state over SSE at /events and serves
+// the suggestion history at /advice.
+func Handler(quote func() bybit.Quote, account func() AccountView, advice func() advisor.View) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(indexHTML)
+	})
+	mux.HandleFunc("GET /advice", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(advice())
 	})
 	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)

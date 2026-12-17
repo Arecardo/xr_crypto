@@ -1,0 +1,190 @@
+package advisor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+)
+
+const (
+	keep        = 90
+	maxAttempts = 3 // paid calls per slot
+	retryAfter  = 10 * time.Minute
+	checkEvery  = 30 * time.Second
+)
+
+type (
+	// Analyst turns a snapshot into advice and reports the model that answered.
+	Analyst func(context.Context, Snapshot) (Advice, string, error)
+	Gather  func(context.Context) (Snapshot, error)
+)
+
+type Config struct {
+	Times   []Slot
+	Path    string
+	Gather  Gather
+	Analyst Analyst
+	Now     func() time.Time // nil means time.Now
+}
+
+type View struct {
+	Records []Record  `json:"records"` // newest first
+	Error   string    `json:"error"`
+	Running bool      `json:"running"`
+	Next    time.Time `json:"next"`
+}
+
+type Advisor struct {
+	cfg Config
+
+	// Only Tick touches these.
+	slot, tried time.Time
+	attempts    int
+
+	mu      sync.Mutex
+	records []Record
+	err     string
+	running bool
+}
+
+func New(cfg Config) *Advisor {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	a := &Advisor{cfg: cfg}
+	a.load()
+	return a
+}
+
+// load never lets a later save destroy a history it could not read.
+func (a *Advisor) load() {
+	data, err := os.ReadFile(a.cfg.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		a.err, a.cfg.Path = "读取历史记录失败,本次不保存: "+err.Error(), ""
+		return
+	}
+	if err := json.Unmarshal(data, &a.records); err != nil {
+		a.records = nil
+		backup := fmt.Sprintf("%s.corrupt-%d", a.cfg.Path, time.Now().Unix())
+		if rerr := os.Rename(a.cfg.Path, backup); rerr != nil {
+			a.err, a.cfg.Path = "历史记录损坏且无法备份,本次不保存: "+rerr.Error(), ""
+			return
+		}
+		a.err = "历史记录损坏,已备份到 " + backup
+	}
+}
+
+func (a *Advisor) save(records []Record) error {
+	if a.cfg.Path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(a.cfg.Path), 0o700); err != nil {
+		return err
+	}
+	tmp := a.cfg.Path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, a.cfg.Path)
+}
+
+func (a *Advisor) View() View {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	v := View{Records: slices.Clone(a.records), Error: a.err, Running: a.running, Next: NextSlot(a.cfg.Now(), a.cfg.Times)}
+	slices.Reverse(v.Records)
+	return v
+}
+
+// Run checks the schedule until ctx is done. Polling the wall clock also covers
+// a machine that slept through a slot.
+func (a *Advisor) Run(ctx context.Context) {
+	t := time.NewTicker(checkEvery)
+	defer t.Stop()
+	for {
+		a.Tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Tick generates advice if the latest slot has none. Not safe for concurrent use.
+func (a *Advisor) Tick(ctx context.Context) {
+	now := a.cfg.Now().Round(0) // wall clock: the monotonic one stops during sleep
+	slot := LastSlot(now, a.cfg.Times)
+	a.mu.Lock()
+	done := len(a.records) > 0 && !a.records[len(a.records)-1].At.Before(slot)
+	a.mu.Unlock()
+	if done {
+		return
+	}
+	if !slot.Equal(a.slot) {
+		a.slot, a.attempts, a.tried = slot, 0, time.Time{}
+	}
+	if a.attempts >= maxAttempts || (a.attempts > 0 && now.Sub(a.tried) < retryAfter) {
+		return
+	}
+
+	snapshot, err := a.cfg.Gather(ctx)
+	if errors.Is(err, ErrNotReady) {
+		return
+	}
+	if err != nil {
+		a.fail(err)
+		return
+	}
+
+	a.attempts, a.tried = a.attempts+1, now
+	a.setRunning(true)
+	defer a.setRunning(false)
+	advice, model, err := a.cfg.Analyst(ctx, snapshot)
+	if err != nil {
+		a.fail(err)
+		return
+	}
+
+	a.mu.Lock()
+	a.records = append(a.records, Record{At: now, Model: model, Advice: advice})
+	if len(a.records) > keep {
+		a.records = a.records[len(a.records)-keep:]
+	}
+	records := slices.Clone(a.records)
+	a.err = ""
+	a.mu.Unlock()
+	if err := a.save(records); err != nil {
+		a.fail(fmt.Errorf("保存建议失败: %w", err))
+	}
+}
+
+func (a *Advisor) fail(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.err != err.Error() {
+		log.Printf("AI 建议: %v", err)
+	}
+	a.err = err.Error()
+}
+
+func (a *Advisor) setRunning(v bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.running = v
+}

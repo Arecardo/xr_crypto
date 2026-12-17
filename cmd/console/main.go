@@ -12,12 +12,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2"
+
+	"github.com/Arecardo/xr_crypto/internal/advisor"
 	"github.com/Arecardo/xr_crypto/internal/bybit"
 	"github.com/Arecardo/xr_crypto/internal/web"
 )
 
 const (
-	addr         = "127.0.0.1:8080"
 	accountEvery = 10 * time.Second
 )
 
@@ -26,6 +28,8 @@ func main() {
 	if symbol == "" {
 		symbol = "ANTUSDT"
 	}
+
+	addr := "127.0.0.1:" + env("PORT", "8080") // localhost only
 
 	var client *bybit.Client
 	key, secret := os.Getenv("BYBIT_API_KEY"), os.Getenv("BYBIT_API_SECRET")
@@ -43,7 +47,10 @@ func main() {
 	go stream.Run(ctx)
 	go account.Run(ctx, accountEvery)
 
-	srv := &http.Server{Addr: addr, Handler: web.Handler(stream.Latest, account.View), ReadHeaderTimeout: 5 * time.Second}
+	assistant := newAssistant(symbol, account.View)
+	go assistant.Run(ctx)
+
+	srv := &http.Server{Addr: addr, Handler: web.Handler(stream.Latest, account.View, assistant.View), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		srv.Close()
@@ -52,4 +59,40 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+}
+
+func env(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// newAssistant wires the scheduled suggestions. Claude credentials are read by
+// the SDK from the environment (ANTHROPIC_API_KEY).
+func newAssistant(symbol string, account func() web.AccountView) *advisor.Advisor {
+	times, err := advisor.ParseTimes(env("ADVICE_TIMES", "08:00,14:00,20:00"))
+	if err != nil {
+		log.Fatalf("ADVICE_TIMES: %v", err)
+	}
+	model := env("ADVICE_MODEL", advisor.DefaultModel)
+	current := func() advisor.Account {
+		v := account()
+		a := advisor.Account{
+			Configured: v.Configured,
+			Positions:  v.Positions.Data, PositionsAt: v.Positions.UpdatedAt, PositionsError: v.Positions.Error,
+			Funding: v.Funding.Data,
+		}
+		if !v.Wallet.UpdatedAt.IsZero() {
+			a.Wallet = &v.Wallet.Data
+		}
+		return a
+	}
+	market := bybit.NewClient(bybit.MainnetREST, "", "")
+	return advisor.New(advisor.Config{
+		Times:   times,
+		Path:    env("ADVICE_FILE", "data/advice.json"),
+		Gather:  advisor.NewGather(market, symbol, current, time.Now),
+		Analyst: advisor.NewClaude(anthropic.NewClient(), model),
+	})
 }

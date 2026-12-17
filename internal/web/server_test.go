@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Arecardo/xr_crypto/internal/advisor"
 	"github.com/Arecardo/xr_crypto/internal/bybit"
 )
 
@@ -18,7 +19,7 @@ func testServer(t *testing.T) *httptest.Server {
 	quote := func() bybit.Quote {
 		return bybit.Quote{Ticker: bybit.Ticker{Symbol: "ANTUSDT", LastPrice: "133.65"}, Connected: true}
 	}
-	srv := httptest.NewServer(Handler(quote, NewAccount(nil).View))
+	srv := httptest.NewServer(Handler(quote, NewAccount(nil).View, testAdvice))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -120,5 +121,21 @@ func TestNotReadOnlyNeverQueriesAccount(t *testing.T) {
 		if !strings.Contains(e, "只读") {
 			t.Errorf("error = %q", e)
 		}
+	}
+}
+
+func testAdvice() advisor.View {
+	return advisor.View{Records: []advisor.Record{{Model: "m", Advice: advisor.Advice{Summary: "先观望"}}}}
+}
+
+func TestAdviceEndpoint(t *testing.T) {
+	srv := testServer(t)
+	resp := get(t, srv.URL+"/advice", "localhost:8080")
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"summary":"先观望"`) {
+		t.Errorf("status %d body %s", resp.StatusCode, body)
+	}
+	if got := get(t, srv.URL+"/advice", "evil.example").StatusCode; got != 403 {
+		t.Errorf("foreign host = %d", got)
 	}
 }
