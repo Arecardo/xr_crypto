@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -92,21 +93,31 @@ func NewClaude(client anthropic.Client, model string) Analyst {
 				text.WriteString(block.Text)
 			}
 		}
-		var advice Advice
-		if err := json.Unmarshal([]byte(text.String()), &advice); err != nil {
-			return Advice{}, "", fmt.Errorf("无法解析 Claude 的回复: %w", err)
-		}
-		if err := check(advice, s); err != nil {
+		advice, err := parse(text.String(), s)
+		if err != nil {
+			// Keep the evidence: the reply is otherwise gone.
+			log.Printf("未采用的回复 (id=%s stop=%s): %s", resp.ID, resp.StopReason, text.String())
 			return Advice{}, "", err
 		}
 		return advice, string(resp.Model), nil
 	}
 }
 
+func parse(reply string, s Snapshot) (Advice, error) {
+	var advice Advice
+	if err := json.Unmarshal([]byte(reply), &advice); err != nil {
+		return Advice{}, fmt.Errorf("无法解析 Claude 的回复: %w", err)
+	}
+	return advice, check(advice, s)
+}
+
 // check makes sure every position is covered with an action that fits it.
 func check(a Advice, s Snapshot) error {
-	if a.Summary == "" || len(a.Items) == 0 {
-		return errors.New("回复缺少总评或建议")
+	if a.Summary == "" {
+		return errors.New("回复缺少总评")
+	}
+	if len(a.Items) == 0 {
+		return errors.New("回复缺少建议")
 	}
 	held := map[string]bool{}
 	for _, p := range s.Positions {

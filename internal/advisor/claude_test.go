@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -63,13 +65,26 @@ func TestClaudeRejectsBadReplies(t *testing.T) {
 		"refusal":          {"refusal", "", "拒绝"},
 		"truncated":        {"max_tokens", `{"summary":"o`, "截断"},
 		"not json":         {"end_turn", "buy!", "解析"},
-		"empty":            {"end_turn", `{"summary":"","items":[]}`, "缺少"},
+		"no summary":       {"end_turn", strings.Replace(goodReply, `"ok"`, `""`, 1), "缺少总评"},
+		"no items":         {"end_turn", `{"summary":"s","items":[]}`, "缺少建议"},
 		"missing position": {"end_turn", `{"summary":"s","items":[{"symbol":"ANTUSDT","action":"观望","reason":"r","levels":"l","risk":"k"}]}`, "BTCUSDT"},
 		"wrong action":     {"end_turn", strings.Replace(goodReply, "持有", "开多", 1), "动作"},
 	} {
 		_, _, err := fakeClaude(t, tc.stop, tc.reply, nil, nil)(context.Background(), held)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestClaudeLogsRejectedReply(t *testing.T) {
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	fakeClaude(t, "end_turn", `{"summary":"s","items":[]}`, nil, nil)(context.Background(), held)
+	for _, want := range []string{`{"summary":"s","items":[]}`, "end_turn", "msg_1"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("log lacks %s: %s", want, out.String())
 		}
 	}
 }
