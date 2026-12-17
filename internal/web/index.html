@@ -15,6 +15,13 @@
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
   .dot.open { background: var(--up); } .dot.close { background: var(--down); }
   @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } aside { position: static; max-height: none; } }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 8px; flex-wrap: wrap; }
+  .tabs button { border: 0; background: none; font: inherit; color: var(--muted); padding: 6px 12px; cursor: pointer; border-bottom: 2px solid transparent; }
+  .tabs button[aria-selected="true"] { color: inherit; border-bottom-color: currentColor; font-weight: 600; }
+  .rule { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+  .rule input[type="number"] { width: 72px; font: inherit; }
+  .rule input[type="text"] { flex: 1; font: inherit; }
+  .rule.off span { color: var(--muted); text-decoration: line-through; }
   h1 { font-size: 18px; } h2 { font-size: 15px; margin: 24px 0 8px; }
   .price { font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .stale .price { color: var(--muted); text-decoration: line-through; }
@@ -59,6 +66,15 @@
 <h2>当前挂单(含条件单、止盈止损)</h2>
 <div id="ordersNote" class="muted"></div>
 <div class="scroll" id="ordersTable"></div>
+
+<h2>交易规则</h2>
+<div class="muted">发给 AI 作为要求,程序不会据此拦截交易。开仓次数和当天亏损无法核对。保存后下次生成建议时生效。</div>
+<div class="tabs" id="ruleTabs" role="tablist"></div>
+<form id="ruleForm">
+  <div id="rulePanels"></div>
+  <button type="submit" id="ruleSave" disabled>保存</button>
+  <span id="ruleNote" class="muted">加载中…</span>
+</form>
 </main>
 
 <aside>
@@ -221,6 +237,113 @@ function renderAdvice({records, error, running, next}) {
     return a;
   }));
 }
+
+const categories = ["仓位与杠杆", "止损与风险", "交易纪律", "自定义"];
+let rules = null, currentTab = categories[0];
+
+function ruleNote(text, warn) {
+  $("ruleNote").textContent = text;
+  $("ruleNote").className = warn ? "warn" : "muted";
+}
+const edited = () => ruleNote("有未保存的修改", true);
+
+function checkbox(item, row) {
+  const box = el("input");
+  box.type = "checkbox";
+  box.checked = item.enabled;
+  box.onchange = () => { item.enabled = box.checked; row.classList.toggle("off", !box.checked); edited(); };
+  row.classList.toggle("off", !item.enabled);
+  return box;
+}
+
+function builtInRow(r) {
+  const row = el("div", undefined, "rule"), text = el("span"), [before, after] = r.template.split("{}");
+  text.append(before);
+  if (after !== undefined) {
+    const input = el("input");
+    input.type = "number";
+    input.required = true;
+    input.min = r.min;
+    input.max = r.max;
+    input.step = r.integer ? 1 : "any";
+    input.value = r.value;
+    input.setAttribute("aria-label", r.template.replace("{}", "N"));
+    input.oninput = () => { r.value = Number(input.value); edited(); };
+    text.append(input, after);
+  }
+  row.append(checkbox(r, row), text);
+  return row;
+}
+
+function customRow(c) {
+  const row = el("div", undefined, "rule"), input = el("input"), remove = el("button", "删除");
+  input.type = "text";
+  input.required = true;
+  input.maxLength = 200;
+  input.value = c.text;
+  input.placeholder = "例如:周末不开仓";
+  input.oninput = () => { c.text = input.value; edited(); };
+  remove.type = "button";
+  remove.onclick = () => { rules.custom.splice(rules.custom.indexOf(c), 1); edited(); drawRules(); };
+  row.append(checkbox(c, row), input, remove);
+  return row;
+}
+
+// Every panel stays in the form, so the browser validates hidden tabs too.
+function drawRules() {
+  $("ruleTabs").replaceChildren(...categories.map(name => {
+    const b = el("button", name);
+    b.type = "button";
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", name === currentTab);
+    b.onclick = () => { currentTab = name; drawRules(); };
+    return b;
+  }));
+  $("rulePanels").replaceChildren(...categories.map(name => {
+    const panel = el("div");
+    panel.hidden = name !== currentTab;
+    panel.append(...rules.rules.filter(r => r.category === name).map(builtInRow));
+    if (name === "自定义") {
+      const add = el("button", "添加一条");
+      add.type = "button";
+      add.disabled = rules.custom.length >= 20;
+      add.onclick = () => { rules.custom.push({text: "", enabled: true}); edited(); drawRules(); };
+      panel.append(...rules.custom.map(customRow), add);
+    }
+    return panel;
+  }));
+}
+
+// A hidden invalid field cannot show its message, so switch to its tab first.
+$("ruleSave").onclick = () => {
+  const bad = $("ruleForm").querySelector("input:invalid");
+  if (!bad) return;
+  currentTab = categories[[...$("rulePanels").children].findIndex(p => p.contains(bad))];
+  [...$("rulePanels").children].forEach((p, i) => p.hidden = categories[i] !== currentTab);
+  [...$("ruleTabs").children].forEach((b, i) => b.setAttribute("aria-selected", categories[i] === currentTab));
+};
+
+async function requestRules(options) {
+  const res = await fetch("/rules", options);
+  if (!res.ok) throw new Error(await res.text());
+  rules = await res.json();
+  drawRules();
+  $("ruleSave").disabled = false;
+}
+
+$("ruleForm").onsubmit = async e => {
+  e.preventDefault();
+  const settings = Object.fromEntries(rules.rules.map(r => [r.id, {enabled: r.enabled, value: r.value}]));
+  try {
+    await requestRules({method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({rules: settings, custom: rules.custom})});
+    ruleNote("已保存 " + new Date().toLocaleTimeString());
+  } catch (err) {
+    ruleNote("保存失败:" + err.message, true);
+  }
+};
+
+requestRules().then(() => ruleNote("")).catch(err => ruleNote("读取规则失败:" + err.message, true));
 
 async function loadAdvice() {
   try {

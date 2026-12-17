@@ -10,6 +10,7 @@ import (
 
 	"github.com/Arecardo/xr_crypto/internal/advisor"
 	"github.com/Arecardo/xr_crypto/internal/bybit"
+	"github.com/Arecardo/xr_crypto/internal/rules"
 )
 
 //go:embed index.html
@@ -17,10 +18,11 @@ var indexHTML []byte
 
 const pushEvery = time.Second
 
-// Handler serves the page at /, pushes state over SSE at /events and serves
-// the suggestion history at /advice.
-func Handler(quote func() bybit.Quote, account func() AccountView, advice func() advisor.View) http.Handler {
+// Handler serves the page at /, pushes state over SSE at /events, serves the
+// suggestion history at /advice and reads and saves the trading rules at /rules.
+func Handler(quote func() bybit.Quote, account func() AccountView, advice func() advisor.View, store *rules.Store) http.Handler {
 	mux := http.NewServeMux()
+	handleRules(mux, store)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(indexHTML)
