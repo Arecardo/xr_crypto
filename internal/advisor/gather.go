@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Arecardo/xr_crypto/internal/bybit"
@@ -21,6 +24,9 @@ type Account struct {
 	Positions      []bybit.Position
 	PositionsAt    time.Time
 	PositionsError string
+	Orders         []bybit.Order
+	OrdersAt       time.Time
+	OrdersError    string
 	Wallet         *bybit.Wallet
 	Funding        []bybit.FundingCoin
 }
@@ -39,14 +45,29 @@ type Snapshot struct {
 	Wallet         *bybit.Wallet       `json:"unifiedWallet,omitempty"`
 	Funding        []bybit.FundingCoin `json:"fundingWallet,omitempty"`
 	Markets        []Market            `json:"markets"`
+	Orders         []bybit.Order       `json:"orders"`
+	Rules          string              `json:"rules,omitempty"` // written by the user
 }
 
-// NewGather reads market data for symbol and every held contract.
-func NewGather(market *bybit.Client, symbol string, account func() Account, now func() time.Time) Gather {
+// NewGather reads market data for symbol and every contract held or with an
+// open order. rulesPath may name a file that does not exist.
+func NewGather(market *bybit.Client, symbol, rulesPath string, account func() Account, now func() time.Time) Gather {
 	return func(ctx context.Context) (Snapshot, error) {
 		acc := account()
-		s := Snapshot{Now: now(), Positions: []bybit.Position{}}
+		s := Snapshot{Now: now(), Positions: []bybit.Position{}, Orders: []bybit.Order{}}
 		symbols := []string{symbol}
+		add := func(sym string) {
+			if !slices.Contains(symbols, sym) {
+				symbols = append(symbols, sym)
+			}
+		}
+		if rulesPath != "" {
+			rules, err := os.ReadFile(rulesPath)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return s, fmt.Errorf("读取交易规则失败: %w", err)
+			}
+			s.Rules = strings.TrimSpace(string(rules))
+		}
 		if acc.Configured {
 			// An unreadable position list must never look like "no positions".
 			if acc.PositionsError != "" {
@@ -55,13 +76,22 @@ func NewGather(market *bybit.Client, symbol string, account func() Account, now 
 			if acc.PositionsAt.IsZero() || s.Now.Round(0).Sub(acc.PositionsAt.Round(0)) > freshWithin {
 				return s, ErrNotReady
 			}
+			// Likewise, unread orders must never look like "no stop loss".
+			if acc.OrdersError != "" {
+				return s, fmt.Errorf("挂单查询失败,暂不生成建议: %s", acc.OrdersError)
+			}
+			if acc.OrdersAt.IsZero() || s.Now.Round(0).Sub(acc.OrdersAt.Round(0)) > freshWithin {
+				return s, ErrNotReady
+			}
 			s.PositionsKnown = true
+			s.Orders = append(s.Orders, acc.Orders...)
 			s.Positions = append(s.Positions, acc.Positions...)
 			s.Wallet, s.Funding = acc.Wallet, acc.Funding
 			for _, p := range acc.Positions {
-				if !slices.Contains(symbols, p.Symbol) {
-					symbols = append(symbols, p.Symbol)
-				}
+				add(p.Symbol)
+			}
+			for _, o := range acc.Orders {
+				add(o.Symbol)
 			}
 		}
 		for _, sym := range symbols {

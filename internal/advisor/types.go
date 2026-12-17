@@ -20,4 +20,5 @@ type Record struct {
 	At    time.Time `json:"at"`
 	Model string    `json:"model"`
 	Advice
+	Tracks []Track `json:"tracks,omitempty"` // parallel to Items
 }

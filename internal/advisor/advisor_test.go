@@ -181,7 +181,7 @@ func TestGatherRefusesUnknownPositions(t *testing.T) {
 		"failing":    {Account{Configured: true, PositionsAt: now, PositionsError: "retCode 10003"}, false},
 		"stale":      {Account{Configured: true, PositionsAt: now.Add(-time.Hour)}, true},
 	} {
-		_, err := NewGather(marketServer(t), "ANTUSDT", func() Account { return tc.acc }, func() time.Time { return now })(context.Background())
+		_, err := NewGather(marketServer(t), "ANTUSDT", "", func() Account { return tc.acc }, func() time.Time { return now })(context.Background())
 		if err == nil || errors.Is(err, ErrNotReady) != tc.notReady {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -190,9 +190,9 @@ func TestGatherRefusesUnknownPositions(t *testing.T) {
 
 func TestGatherSymbols(t *testing.T) {
 	now := at(17, 9, 0)
-	acc := Account{Configured: true, PositionsAt: now, Positions: []bybit.Position{{Symbol: "BTCUSDT", Size: "1"}, {Symbol: "ANTUSDT", Size: "1"}},
+	acc := Account{Configured: true, PositionsAt: now, OrdersAt: now, Positions: []bybit.Position{{Symbol: "BTCUSDT", Size: "1"}, {Symbol: "ANTUSDT", Size: "1"}},
 		Wallet: &bybit.Wallet{TotalEquity: "100"}}
-	s, err := NewGather(marketServer(t), "ANTUSDT", func() Account { return acc }, func() time.Time { return now })(context.Background())
+	s, err := NewGather(marketServer(t), "ANTUSDT", "", func() Account { return acc }, func() time.Time { return now })(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestGatherSymbols(t *testing.T) {
 	if !strings.Contains(string(b), `"totalEquity":"100"`) {
 		t.Errorf("payload lacks equity: %s", b)
 	}
-	u, err := NewGather(marketServer(t), "ANTUSDT", func() Account { return Account{} }, func() time.Time { return now })(context.Background())
+	u, err := NewGather(marketServer(t), "ANTUSDT", "", func() Account { return Account{} }, func() time.Time { return now })(context.Background())
 	if err != nil || u.PositionsKnown || len(u.Markets) != 1 {
 		t.Errorf("unconfigured = %+v %v", u, err)
 	}

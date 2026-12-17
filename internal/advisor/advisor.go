@@ -32,7 +32,8 @@ type Config struct {
 	Path    string
 	Gather  Gather
 	Analyst Analyst
-	Now     func() time.Time // nil means time.Now
+	PriceAt func(ctx context.Context, symbol string, at time.Time) (float64, error) // nil means no tracking
+	Now     func() time.Time                                                        // nil means time.Now
 }
 
 type View struct {
@@ -48,6 +49,7 @@ type Advisor struct {
 	// Only Tick touches these.
 	slot, tried time.Time
 	attempts    int
+	trackErr    string
 
 	mu      sync.Mutex
 	records []Record
@@ -129,6 +131,7 @@ func (a *Advisor) Run(ctx context.Context) {
 // Tick generates advice if the latest slot has none. Not safe for concurrent use.
 func (a *Advisor) Tick(ctx context.Context) {
 	now := a.cfg.Now().Round(0) // wall clock: the monotonic one stops during sleep
+	a.backfill(ctx, now)
 	slot := LastSlot(now, a.cfg.Times)
 	a.mu.Lock()
 	done := len(a.records) > 0 && !a.records[len(a.records)-1].At.Before(slot)
@@ -162,7 +165,7 @@ func (a *Advisor) Tick(ctx context.Context) {
 	}
 
 	a.mu.Lock()
-	a.records = append(a.records, Record{At: now, Model: model, Advice: advice})
+	a.records = append(a.records, Record{At: now, Model: model, Advice: advice, Tracks: tracks(advice.Items, snapshot)})
 	if len(a.records) > keep {
 		a.records = a.records[len(a.records)-keep:]
 	}

@@ -30,6 +30,7 @@ type AccountView struct {
 	Wallet     Section[bybit.Wallet]        `json:"wallet"`
 	Funding    Section[[]bybit.FundingCoin] `json:"funding"`
 	Positions  Section[[]bybit.Position]    `json:"positions"`
+	Orders     Section[[]bybit.Order]       `json:"orders"`
 }
 
 // Account polls the account endpoints. A nil client means no API key.
@@ -82,7 +83,7 @@ func (a *Account) Refresh(ctx context.Context) {
 	if !a.verified {
 		if err := a.client.CheckReadOnly(ctx); err != nil {
 			a.update(func(v *AccountView) {
-				v.Wallet.Error, v.Funding.Error, v.Positions.Error = err.Error(), err.Error(), err.Error()
+				v.Wallet.Error, v.Funding.Error, v.Positions.Error, v.Orders.Error = err.Error(), err.Error(), err.Error(), err.Error()
 			})
 			return
 		}
@@ -94,4 +95,6 @@ func (a *Account) Refresh(ctx context.Context) {
 	a.update(func(v *AccountView) { v.Funding.set(funding, err) })
 	positions, err := a.client.Positions(ctx)
 	a.update(func(v *AccountView) { v.Positions.set(positions, err) })
+	orders, err := a.client.OpenOrders(ctx)
+	a.update(func(v *AccountView) { v.Orders.set(orders, err) })
 }
