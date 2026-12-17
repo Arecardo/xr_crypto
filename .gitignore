@@ -76,3 +76,6 @@ Thumbs.db
 coverage/
 coverage.out
 *.lcov
+
+# ---- Local data ----
+/data/

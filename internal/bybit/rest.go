@@ -43,11 +43,13 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, result
 	if err != nil {
 		return err
 	}
-	ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	req.Header.Set("X-BAPI-API-KEY", c.key)
-	req.Header.Set("X-BAPI-TIMESTAMP", ts)
-	req.Header.Set("X-BAPI-RECV-WINDOW", recvWindow)
-	req.Header.Set("X-BAPI-SIGN", Sign(c.secret, ts, c.key, recvWindow, query))
+	if c.key != "" { // market data is public
+		ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
+		req.Header.Set("X-BAPI-API-KEY", c.key)
+		req.Header.Set("X-BAPI-TIMESTAMP", ts)
+		req.Header.Set("X-BAPI-RECV-WINDOW", recvWindow)
+		req.Header.Set("X-BAPI-SIGN", Sign(c.secret, ts, c.key, recvWindow, query))
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {

@@ -6,7 +6,13 @@
 <title>Bybit 控制台</title>
 <style>
   :root { color-scheme: light dark; --line: #8884; --muted: #888; --up: #12a150; --down: #e5484d; --warn: #d97706; }
-  body { font: 14px/1.5 -apple-system, "PingFang SC", sans-serif; max-width: 960px; margin: 0 auto; padding: 16px; }
+  body { font: 14px/1.5 -apple-system, "PingFang SC", sans-serif; max-width: 1360px; margin: 0 auto; padding: 16px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; align-items: start; }
+  aside { border: 1px solid var(--line); border-radius: 8px; padding: 0 12px 12px; position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
+  article { border-top: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
+  article p { margin: 4px 0; }
+  .item { margin: 8px 0 0 8px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } aside { position: static; max-height: none; } }
   h1 { font-size: 18px; } h2 { font-size: 15px; margin: 24px 0 8px; }
   .price { font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .stale .price { color: var(--muted); text-decoration: line-through; }
@@ -25,6 +31,8 @@
 <body>
 <h1>Bybit 只读控制台</h1>
 <div id="offline" class="warn">正在连接本地服务…</div>
+<div class="layout">
+<main>
 
 <section id="market">
   <h2 id="symbol">行情</h2>
@@ -45,6 +53,15 @@
 <h2>USDT 永续持仓</h2>
 <div id="positionsNote" class="muted"></div>
 <div class="scroll" id="positionsTable"></div>
+</main>
+
+<aside>
+  <h2>AI 助手</h2>
+  <div class="muted">AI 生成,仅供参考;不会自动下单。</div>
+  <div id="adviceNote" class="muted">加载中…</div>
+  <div id="adviceList"></div>
+</aside>
+</div>
 
 <script>
 // All exchange data is written with textContent, never as HTML.
@@ -135,6 +152,37 @@ function render({quote, account}) {
       "当前没有持仓");
   }
 }
+
+const day = t => new Date(t).toLocaleString([], {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
+
+function renderAdvice({records, error, running, next}) {
+  const note = $("adviceNote"), latest = records && records[0];
+  note.className = error ? "warn" : "muted";
+  note.textContent = running ? "正在生成…"
+    : error ? "生成失败:" + error + (latest ? ";下面是 " + day(latest.at) + " 的旧建议" : "")
+    : "下次生成 " + day(next);
+  $("adviceList").replaceChildren(...(records || []).map(r => {
+    const a = el("article");
+    a.append(el("b", day(r.at)), el("span", " " + r.model, "muted"), el("p", r.summary));
+    for (const i of r.items || []) {
+      const d = el("div", undefined, "item");
+      d.append(el("b", i.symbol + " · " + i.action), el("p", i.reason), el("p", "价位:" + i.levels), el("p", "风险:" + i.risk, "muted"));
+      a.append(d);
+    }
+    return a;
+  }));
+}
+
+async function loadAdvice() {
+  try {
+    renderAdvice(await (await fetch("/advice")).json());
+  } catch {
+    $("adviceNote").className = "warn";
+    $("adviceNote").textContent = "读取建议失败,下面的内容可能已过期";
+  }
+}
+loadAdvice();
+setInterval(loadAdvice, 15000);
 
 const events = new EventSource("/events");
 events.onmessage = e => { $("offline").textContent = ""; render(JSON.parse(e.data)); };
