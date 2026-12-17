@@ -13,6 +13,12 @@ export BYBIT_API_KEY BYBIT_API_SECRET
 go run ./cmd/console
 ```
 
+如果直连不上 Bybit(日志里出现 `context deadline exceeded`),先设置代理。Go 程序只读环境变量,不读 macOS 系统代理;端口按你的代理软件填写:
+
+```bash
+export HTTPS_PROXY=http://127.0.0.1:7890
+```
+
 打开 <http://127.0.0.1:8080>。不设置 key 时只显示行情;`SYMBOL=BTCUSDT` 可换交易对。
 
 ## 安全
