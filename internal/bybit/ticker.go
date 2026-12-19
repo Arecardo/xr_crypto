@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,34 +34,84 @@ type Quote struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// Stream keeps the latest ticker of one linear perpetual.
+// Stream keeps the latest ticker of each followed linear perpetual.
 type Stream struct {
 	PingEvery  time.Duration
 	StaleAfter time.Duration // no ticker message for this long means the feed is dead
 
-	url, symbol string
-	mu          sync.Mutex
-	quote       Quote
+	url     string
+	mu      sync.Mutex
+	symbols []string
+	changed chan struct{} // holds a signal while symbols changed since the session looked
+	quotes  map[string]Quote
 }
 
-func NewStream(url, symbol string) *Stream {
-	return &Stream{PingEvery: 20 * time.Second, StaleAfter: 30 * time.Second, url: url, symbol: symbol}
+func NewStream(url string) *Stream {
+	return &Stream{PingEvery: 20 * time.Second, StaleAfter: 30 * time.Second, url: url,
+		changed: make(chan struct{}, 1), quotes: map[string]Quote{}}
 }
 
-func (s *Stream) Latest() Quote {
+// Set changes what is followed. A live connection is kept and told what was
+// added or removed; reconnecting would blank every quote for a moment.
+func (s *Stream) Set(symbols []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.quote
+	if slices.Equal(symbols, s.symbols) {
+		return
+	}
+	s.symbols = slices.Clone(symbols)
+	for symbol := range s.quotes {
+		if !slices.Contains(symbols, symbol) {
+			delete(s.quotes, symbol)
+		}
+	}
+	select {
+	case s.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Stream) Latest() map[string]Quote {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.quotes)
+}
+
+// current takes the list and clears the change signal, in that order, so a
+// change made in between is not lost.
+func (s *Stream) current() []string {
+	select {
+	case <-s.changed:
+	default:
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.symbols)
+}
+
+func (s *Stream) disconnected() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for symbol, q := range s.quotes {
+		q.Connected = false
+		s.quotes[symbol] = q
+	}
 }
 
 // Run connects and reconnects with backoff until ctx is done.
 func (s *Stream) Run(ctx context.Context) {
 	backoff := time.Second
 	for {
+		if len(s.current()) == 0 { // nothing to follow yet
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.changed:
+				continue
+			}
+		}
 		received, err := s.session(ctx)
-		s.mu.Lock()
-		s.quote.Connected = false
-		s.mu.Unlock()
+		s.disconnected()
 		if ctx.Err() != nil {
 			return
 		}
@@ -75,6 +128,14 @@ func (s *Stream) Run(ctx context.Context) {
 	}
 }
 
+func topics(symbols []string) []string {
+	out := make([]string, len(symbols))
+	for i, symbol := range symbols {
+		out[i] = "tickers." + symbol
+	}
+	return out
+}
+
 func (s *Stream) session(ctx context.Context) (received bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -87,9 +148,15 @@ func (s *Stream) session(ctx context.Context) (received bool, err error) {
 	}
 	defer conn.CloseNow()
 
-	topic := "tickers." + s.symbol
-	sub, _ := json.Marshal(map[string]any{"op": "subscribe", "args": []string{topic}})
-	if err := conn.Write(ctx, websocket.MessageText, sub); err != nil {
+	op := func(name string, symbols []string) error {
+		if len(symbols) == 0 {
+			return nil
+		}
+		msg, _ := json.Marshal(map[string]any{"op": name, "args": topics(symbols)})
+		return conn.Write(ctx, websocket.MessageText, msg)
+	}
+	subscribed := s.current()
+	if err := op("subscribe", subscribed); err != nil {
 		return false, err
 	}
 
@@ -105,6 +172,24 @@ func (s *Stream) session(ctx context.Context) (received bool, err error) {
 					return
 				}
 			}
+		}
+	}()
+
+	// Follows the list: only the difference is sent, so a reorder sends nothing.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.changed:
+			}
+			want := s.current()
+			removed := slices.DeleteFunc(slices.Clone(subscribed), func(x string) bool { return slices.Contains(want, x) })
+			added := slices.DeleteFunc(slices.Clone(want), func(x string) bool { return slices.Contains(subscribed, x) })
+			if op("unsubscribe", removed) != nil || op("subscribe", added) != nil {
+				return // the read loop sees the broken connection
+			}
+			subscribed = want
 		}
 	}()
 
@@ -130,10 +215,11 @@ func (s *Stream) session(ctx context.Context) (received bool, err error) {
 		if msg.Op == "subscribe" && msg.Success != nil && !*msg.Success {
 			return received, errors.New("订阅失败: " + msg.RetMsg)
 		}
-		if msg.Topic != topic {
+		symbol, ok := strings.CutPrefix(msg.Topic, "tickers.")
+		if !ok {
 			continue
 		}
-		if err := s.apply(msg.Type, msg.Data); err != nil {
+		if err := s.apply(symbol, msg.Type, msg.Data); err != nil {
 			return received, err
 		}
 		received = true
@@ -142,16 +228,20 @@ func (s *Stream) session(ctx context.Context) (received bool, err error) {
 }
 
 // apply merges a message into the quote: a delta only carries the changed fields.
-func (s *Stream) apply(kind string, data []byte) error {
+// A message for a symbol that is no longer followed is dropped.
+func (s *Stream) apply(symbol, kind string, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t := s.quote.Ticker
+	if !slices.Contains(s.symbols, symbol) {
+		return nil
+	}
+	t := s.quotes[symbol].Ticker
 	if kind == "snapshot" {
 		t = Ticker{}
 	}
 	if err := json.Unmarshal(data, &t); err != nil {
 		return err
 	}
-	s.quote = Quote{Ticker: t, Connected: true, UpdatedAt: time.Now()}
+	s.quotes[symbol] = Quote{Ticker: t, Connected: true, UpdatedAt: time.Now()}
 	return nil
 }

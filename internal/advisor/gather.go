@@ -48,21 +48,27 @@ type Snapshot struct {
 	Checks         []check.Result      `json:"checks,omitempty"`
 }
 
-// NewGather reads market data for symbol and every contract held or with an
-// open order. rules returns the user's trading rules and checks the program's
+// NewGather reads market data for the watched contracts the model should look at
+// and every contract held or with an open order. rules returns the user's trading rules and checks the program's
 // verdicts on them; either may be nil.
-func NewGather(market *bybit.Client, symbol string, rules func() (string, error), checks func() []check.Result, account func() Account, now func() time.Time) Gather {
+func NewGather(market *bybit.Client, watch func() ([]string, error), rules func() (string, error), checks func() []check.Result, account func() Account, now func() time.Time) Gather {
 	return func(ctx context.Context) (Snapshot, error) {
 		acc := account()
 		s := Snapshot{Now: now(), Positions: []bybit.Position{}, Orders: []bybit.Order{}}
-		symbols := []string{symbol}
+		var symbols []string
 		add := func(sym string) {
 			if !slices.Contains(symbols, sym) {
 				symbols = append(symbols, sym)
 			}
 		}
+		watched, err := watch()
+		if err != nil {
+			return s, err
+		}
+		for _, sym := range watched {
+			add(sym)
+		}
 		if rules != nil {
-			var err error
 			if s.Rules, err = rules(); err != nil {
 				return s, err
 			}

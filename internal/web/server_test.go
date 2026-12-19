@@ -14,14 +14,17 @@ import (
 	"github.com/Arecardo/xr_crypto/internal/advisor"
 	"github.com/Arecardo/xr_crypto/internal/bybit"
 	"github.com/Arecardo/xr_crypto/internal/rules"
+	"github.com/Arecardo/xr_crypto/internal/watchlist"
 )
 
 func testServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	quote := func() bybit.Quote {
-		return bybit.Quote{Ticker: bybit.Ticker{Symbol: "ANTUSDT", LastPrice: "133.65"}, Connected: true}
+	quotes := func() map[string]bybit.Quote {
+		return map[string]bybit.Quote{"ANTUSDT": {Ticker: bybit.Ticker{Symbol: "ANTUSDT", LastPrice: "133.65"}, Connected: true}}
 	}
-	srv := httptest.NewServer(Handler(quote, NewAccount(nil).View, testAdvice, &rules.Store{Path: filepath.Join(t.TempDir(), "rules.json")}))
+	watch := Watchlist{Store: &watchlist.Store{Path: filepath.Join(t.TempDir(), "watch.json"), Default: "ANTUSDT"},
+		Verify: func(context.Context, string) error { return nil }, Apply: func([]string) {}}
+	srv := httptest.NewServer(Handler(quotes, NewAccount(nil).View, testAdvice, &rules.Store{Path: filepath.Join(t.TempDir(), "rules.json")}, watch))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -58,7 +61,7 @@ func TestEventsCarryState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"data: ", `"lastPrice":"133.65"`, `"configured":false`} {
+	for _, want := range []string{"data: ", `"lastPrice":"133.65"`, `"configured":false`, `"symbol":"ANTUSDT","ai":true`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("event lacks %s: %s", want, line)
 		}
