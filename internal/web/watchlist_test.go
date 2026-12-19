@@ -106,3 +106,24 @@ func TestWatchlistRejects(t *testing.T) {
 		t.Errorf("list changed: %s", body)
 	}
 }
+
+func TestWatchlistKeepsTheOrderItWasGiven(t *testing.T) {
+	e := newWatchEnv(t)
+	for _, order := range []string{"ETHUSDT,ANTUSDT,BTCUSDT", "BTCUSDT,ETHUSDT,ANTUSDT"} {
+		var items []string
+		for _, s := range strings.Split(order, ",") {
+			items = append(items, `{"symbol":"`+s+`","ai":true}`)
+		}
+		if code, out := e.post(t, `{"symbols":[`+strings.Join(items, ",")+`]}`, "http://127.0.0.1:8080", "application/json"); code != 200 {
+			t.Fatalf("post = %d %s", code, out)
+		}
+		if got := strings.Join(e.applied, ","); got != order {
+			t.Errorf("applied = %s, want %s", got, order)
+		}
+		body, _ := io.ReadAll(get(t, e.srv.URL+"/watchlist", "localhost:8080").Body)
+		a, b, c := strings.Index(string(body), strings.Split(order, ",")[0]), strings.Index(string(body), strings.Split(order, ",")[1]), strings.Index(string(body), strings.Split(order, ",")[2])
+		if !(a < b && b < c) {
+			t.Errorf("GET order differs from %s: %s", order, body)
+		}
+	}
+}

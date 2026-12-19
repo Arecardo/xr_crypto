@@ -19,7 +19,7 @@ go run ./cmd/console
 export HTTPS_PROXY=http://127.0.0.1:7890
 ```
 
-打开 <http://127.0.0.1:8080>。不设置 key 时只显示行情;自选合约在页面“交易”页管理(最多 10 个,存在 `data/watchlist.json`,`WATCHLIST_FILE` 可改;Bybit 没有自选接口,所以是本地列表),`SYMBOL` 只决定首次启动时的默认合约。`PORT=8081` 可换端口。
+打开 <http://127.0.0.1:8080>。不设置 key 时只显示行情;自选合约在页面“交易”页管理(拖动每行最左边的手柄排序,最多 10 个,存在 `data/watchlist.json`,`WATCHLIST_FILE` 可改;Bybit 没有自选接口,所以是本地列表),`SYMBOL` 只决定首次启动时的默认合约。`PORT=8081` 可换端口。
 
 ## AI 助手
 
