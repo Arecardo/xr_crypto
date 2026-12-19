@@ -66,10 +66,11 @@ func TestSnapshotThenDelta(t *testing.T) {
 		send(ctx, c, `{"topic":"tickers.ANTUSDT","type":"delta","data":{"symbol":"ANTUSDT","lastPrice":"134.00"}}`)
 		<-ctx.Done()
 	})
-	s := NewStream(url, "ANTUSDT")
+	s := NewStream(url)
+	s.Set([]string{"ANTUSDT"})
 	start(t, s)
-	waitFor(t, "delta", func() bool { return s.Latest().Ticker.LastPrice == "134.00" })
-	q := s.Latest()
+	waitFor(t, "delta", func() bool { return s.Latest()["ANTUSDT"].Ticker.LastPrice == "134.00" })
+	q := s.Latest()["ANTUSDT"]
 	if q.Ticker.MarkPrice != "133.80" || q.Ticker.FundingRate != "-0.0002" || !q.Connected || q.UpdatedAt.IsZero() {
 		t.Errorf("quote = %+v", q)
 	}
@@ -89,12 +90,13 @@ func TestReconnectAfterDrop(t *testing.T) {
 		}
 		<-ctx.Done()
 	})
-	s := NewStream(url, "ANTUSDT")
+	s := NewStream(url)
+	s.Set([]string{"ANTUSDT"})
 	start(t, s)
-	waitFor(t, "first quote", func() bool { return s.Latest().Connected })
-	waitFor(t, "disconnect", func() bool { return !s.Latest().Connected })
+	waitFor(t, "first quote", func() bool { return s.Latest()["ANTUSDT"].Connected })
+	waitFor(t, "disconnect", func() bool { return !s.Latest()["ANTUSDT"].Connected })
 	waitFor(t, "resubscribe", func() bool { return subs.Load() >= 2 })
-	if s.Latest().Ticker.LastPrice != "133.65" {
+	if s.Latest()["ANTUSDT"].Ticker.LastPrice != "133.65" {
 		t.Errorf("last value should be kept while disconnected")
 	}
 }
@@ -113,10 +115,53 @@ func TestSilentConnectionIsStale(t *testing.T) {
 			}
 		}
 	})
-	s := NewStream(url, "ANTUSDT")
+	s := NewStream(url)
+	s.Set([]string{"ANTUSDT"})
 	s.StaleAfter = 200 * time.Millisecond
 	start(t, s)
-	waitFor(t, "first quote", func() bool { return s.Latest().Connected })
-	waitFor(t, "stale", func() bool { return !s.Latest().Connected })
+	waitFor(t, "first quote", func() bool { return s.Latest()["ANTUSDT"].Connected })
+	waitFor(t, "stale", func() bool { return !s.Latest()["ANTUSDT"].Connected })
 	waitFor(t, "reconnect", func() bool { return subs.Load() >= 2 })
+}
+
+func tick(symbol, last string) string {
+	return `{"topic":"tickers.` + symbol + `","type":"snapshot","data":{"symbol":"` + symbol + `","lastPrice":"` + last + `"}}`
+}
+
+func TestResubscribesWhenSymbolsChange(t *testing.T) {
+	var subs atomic.Value // the latest subscribe message
+	var conns atomic.Int32
+	url := fakeWS(t, func(ctx context.Context, n int32, sub string, c *websocket.Conn) {
+		conns.Store(n)
+		subs.Store(sub)
+		send(ctx, c, tick("ANTUSDT", "1"))
+		send(ctx, c, tick("BTCUSDT", "2"))
+		send(ctx, c, tick("ETHUSDT", "3")) // never subscribed: must be ignored
+		<-ctx.Done()
+	})
+	s := NewStream(url)
+	start(t, s)
+	time.Sleep(50 * time.Millisecond)
+	if len(s.Latest()) != 0 || conns.Load() != 0 {
+		t.Fatal("must not connect without symbols")
+	}
+
+	s.Set([]string{"ANTUSDT"})
+	waitFor(t, "first quote", func() bool { return s.Latest()["ANTUSDT"].Connected })
+	s.Set([]string{"ANTUSDT"}) // unchanged: no reconnect
+	s.Set([]string{"ANTUSDT", "BTCUSDT"})
+	waitFor(t, "second connection", func() bool { return conns.Load() == 2 && s.Latest()["BTCUSDT"].Connected })
+	if got := subs.Load().(string); !strings.Contains(got, `"tickers.ANTUSDT"`) || !strings.Contains(got, `"tickers.BTCUSDT"`) {
+		t.Errorf("subscribe = %s", got)
+	}
+	if _, ok := s.Latest()["ETHUSDT"]; ok {
+		t.Error("quote for a symbol that was not subscribed")
+	}
+
+	s.Set([]string{"ANTUSDT"})
+	waitFor(t, "third connection", func() bool { return conns.Load() == 3 })
+	time.Sleep(50 * time.Millisecond)
+	if _, ok := s.Latest()["BTCUSDT"]; ok {
+		t.Error("removed symbol still has a quote")
+	}
 }

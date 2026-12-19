@@ -19,10 +19,12 @@ var indexHTML []byte
 const pushEvery = time.Second
 
 // Handler serves the page at /, pushes state over SSE at /events, serves the
-// suggestion history at /advice and reads and saves the trading rules at /rules.
-func Handler(quote func() bybit.Quote, account func() AccountView, advice func() advisor.View, store *rules.Store) http.Handler {
+// suggestion history at /advice, reads and saves the trading rules at /rules and
+// the watchlist at /watchlist.
+func Handler(quotes func() map[string]bybit.Quote, account func() AccountView, advice func() advisor.View, store *rules.Store, watch Watchlist) http.Handler {
 	mux := http.NewServeMux()
 	handleRules(mux, store)
+	handleWatchlist(mux, watch)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(indexHTML)
@@ -45,10 +47,10 @@ func Handler(quote func() bybit.Quote, account func() AccountView, advice func()
 		for {
 			view := account()
 			data, err := json.Marshal(struct {
-				Quote   bybit.Quote `json:"quote"`
+				Watch   WatchState  `json:"watch"`
 				Account AccountView `json:"account"`
 				Checks  RuleReport  `json:"checks"`
-			}{quote(), view, Checks(store, view, time.Now())})
+			}{watchState(watch, quotes()), view, Checks(store, view, time.Now())})
 			if err != nil {
 				return
 			}

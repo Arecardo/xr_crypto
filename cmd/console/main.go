@@ -18,6 +18,7 @@ import (
 	"github.com/Arecardo/xr_crypto/internal/bybit"
 	"github.com/Arecardo/xr_crypto/internal/check"
 	"github.com/Arecardo/xr_crypto/internal/rules"
+	"github.com/Arecardo/xr_crypto/internal/watchlist"
 	"github.com/Arecardo/xr_crypto/internal/web"
 )
 
@@ -26,7 +27,7 @@ const (
 )
 
 func main() {
-	symbol := strings.ToUpper(os.Getenv("SYMBOL"))
+	symbol := strings.ToUpper(os.Getenv("SYMBOL")) // the first list entry, before the user saves one
 	if symbol == "" {
 		symbol = "ANTUSDT"
 	}
@@ -44,21 +45,35 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	stream := bybit.NewStream(bybit.MainnetPublicLinear, symbol)
+	stream := bybit.NewStream(bybit.MainnetPublicLinear)
+	market := bybit.NewClient(bybit.MainnetREST, "", "")
+	watchStore := &watchlist.Store{Path: env("WATCHLIST_FILE", "data/watchlist.json"), Default: symbol}
+	if list, err := watchStore.List(); err != nil {
+		log.Fatal(err)
+	} else {
+		stream.Set(symbols(list))
+	}
 	account := web.NewAccount(client)
 	go stream.Run(ctx)
 	go account.Run(ctx, accountEvery)
 
 	store := &rules.Store{Path: env("RULES_FILE", "data/rules.json")}
-	assistant := newAssistant(symbol, account.View, store)
+	assistant := newAssistant(watchStore.AISymbols, account.View, store, market)
 	go assistant.Run(ctx)
 
-	srv := &http.Server{Addr: addr, Handler: web.Handler(stream.Latest, account.View, assistant.View, store), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: web.Handler(stream.Latest, account.View, assistant.View, store, web.Watchlist{
+		Store: watchStore,
+		Verify: func(ctx context.Context, symbol string) error {
+			_, err := market.Ticker(ctx, symbol)
+			return err
+		},
+		Apply: stream.Set,
+	}), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		srv.Close()
 	}()
-	log.Printf("控制台: http://%s (%s)", addr, symbol)
+	log.Printf("控制台: http://%s", addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
@@ -73,7 +88,7 @@ func env(name, fallback string) string {
 
 // newAssistant wires the scheduled suggestions. Claude credentials are read by
 // the SDK from the environment (ANTHROPIC_API_KEY).
-func newAssistant(symbol string, account func() web.AccountView, store *rules.Store) *advisor.Advisor {
+func newAssistant(watch func() ([]string, error), account func() web.AccountView, store *rules.Store, market *bybit.Client) *advisor.Advisor {
 	times, err := advisor.ParseTimes(env("ADVICE_TIMES", "08:00,14:00,20:00"))
 	if err != nil {
 		log.Fatalf("ADVICE_TIMES: %v", err)
@@ -92,14 +107,21 @@ func newAssistant(symbol string, account func() web.AccountView, store *rules.St
 		}
 		return a
 	}
-	market := bybit.NewClient(bybit.MainnetREST, "", "")
 	return advisor.New(advisor.Config{
 		Times: times,
 		Path:  env("ADVICE_FILE", "data/advice.json"),
-		Gather: advisor.NewGather(market, symbol, store.Text, func() []check.Result {
+		Gather: advisor.NewGather(market, watch, store.Text, func() []check.Result {
 			return web.Checks(store, account(), time.Now()).Results
 		}, current, time.Now),
 		PriceAt: market.PriceAt,
 		Analyst: advisor.NewClaude(anthropic.NewClient(), model),
 	})
+}
+
+func symbols(list []watchlist.Entry) []string {
+	out := make([]string, len(list))
+	for i, e := range list {
+		out[i] = e.Symbol
+	}
+	return out
 }

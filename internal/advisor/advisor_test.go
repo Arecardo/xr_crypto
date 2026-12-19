@@ -182,10 +182,32 @@ func TestGatherRefusesUnknownPositions(t *testing.T) {
 		"failing":    {Account{Configured: true, PositionsAt: now, PositionsError: "retCode 10003"}, false},
 		"stale":      {Account{Configured: true, PositionsAt: now.Add(-time.Hour)}, true},
 	} {
-		_, err := NewGather(marketServer(t), "ANTUSDT", nil, nil, func() Account { return tc.acc }, func() time.Time { return now })(context.Background())
+		_, err := NewGather(marketServer(t), watch("ANTUSDT"), nil, nil, func() Account { return tc.acc }, func() time.Time { return now })(context.Background())
 		if err == nil || errors.Is(err, ErrNotReady) != tc.notReady {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func watch(symbols ...string) func() ([]string, error) {
+	return func() ([]string, error) { return symbols, nil }
+}
+
+func TestGatherWatchlist(t *testing.T) {
+	now := at(17, 9, 0)
+	acc := Account{Configured: true, PositionsAt: now, OrdersAt: now, Positions: []bybit.Position{{Symbol: "BTCUSDT", Size: "1"}}}
+	s, err := NewGather(marketServer(t), watch("ANTUSDT", "ETHUSDT"), nil, nil, func() Account { return acc }, func() time.Time { return now })(context.Background())
+	if err != nil || len(s.Markets) != 3 {
+		t.Fatalf("markets = %d, err = %v", len(s.Markets), err)
+	}
+	for i, want := range []string{"ANTUSDT", "ETHUSDT", "BTCUSDT"} { // watched first, then held
+		if got := s.Markets[i].Ticker.Symbol; got != want {
+			t.Errorf("market %d = %s, want %s", i, got, want)
+		}
+	}
+	bad := func() ([]string, error) { return nil, errors.New("自选文件损坏") }
+	if _, err := NewGather(marketServer(t), bad, nil, nil, func() Account { return acc }, func() time.Time { return now })(context.Background()); err == nil {
+		t.Error("an unreadable watchlist must stop the request, not shrink it")
 	}
 }
 
@@ -194,7 +216,7 @@ func TestGatherSymbols(t *testing.T) {
 	acc := Account{Configured: true, PositionsAt: now, OrdersAt: now, Positions: []bybit.Position{{Symbol: "BTCUSDT", Size: "1"}, {Symbol: "ANTUSDT", Size: "1"}},
 		Wallet: &bybit.Wallet{TotalEquity: "100"}}
 	checks := func() []check.Result { return []check.Result{{ID: "stop_required", Status: check.Violated}} }
-	s, err := NewGather(marketServer(t), "ANTUSDT", nil, checks, func() Account { return acc }, func() time.Time { return now })(context.Background())
+	s, err := NewGather(marketServer(t), watch("ANTUSDT"), nil, checks, func() Account { return acc }, func() time.Time { return now })(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +230,7 @@ func TestGatherSymbols(t *testing.T) {
 	if !strings.Contains(string(b), `"status":"violated"`) {
 		t.Errorf("payload lacks rule checks: %s", b)
 	}
-	u, err := NewGather(marketServer(t), "ANTUSDT", nil, nil, func() Account { return Account{} }, func() time.Time { return now })(context.Background())
+	u, err := NewGather(marketServer(t), watch("ANTUSDT"), nil, nil, func() Account { return Account{} }, func() time.Time { return now })(context.Background())
 	if err != nil || u.PositionsKnown || len(u.Markets) != 1 {
 		t.Errorf("unconfigured = %+v %v", u, err)
 	}

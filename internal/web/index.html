@@ -18,7 +18,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; }
   .page { max-width: 1400px; margin: 0 auto; padding: 24px; }
-  h1, h2, h3, .price { font-family: var(--serif); font-weight: 500; }
+  h1, h2, h3 { font-family: var(--serif); font-weight: 500; }
   h1 { font-size: 26px; margin: 0; } h2 { font-size: 18px; margin: 0 0 8px; } h3 { font-size: 15px; margin: 24px 0 8px; }
   header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
   .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; align-items: start; }
@@ -34,8 +34,11 @@
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: #9a988f; }
   .dot.open { background: var(--up); } .dot.close { background: var(--down); }
   @media (max-width: 900px) { .page { padding: 16px; } .layout { grid-template-columns: minmax(0, 1fr); } aside { position: static; max-height: none; } }
-  .price { font-size: 48px; line-height: 1.2; font-variant-numeric: tabular-nums; }
-  .stale .price { color: var(--muted); text-decoration: line-through; }
+  tr.stale td.num { color: var(--muted); text-decoration: line-through; }
+  #watchForm { display: flex; align-items: center; gap: 8px; margin: 12px 0 8px; }
+  #watchTable th, #watchTable td { padding: 8px 4px; }
+  #watchTable button { padding: 2px 10px; font-size: 12px; }
+  #watchInput { width: 160px; text-transform: uppercase; }
   .stats { display: flex; flex-wrap: wrap; gap: 12px 40px; margin-top: 8px; }
   .stats b { display: block; font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; }
   .muted, .stats span { color: var(--muted); }
@@ -84,11 +87,16 @@
     <div id="checkList"></div>
   </section>
 
-  <section id="market" class="card">
-    <h2 id="symbol">行情</h2>
-    <div class="price" id="last">-</div>
-    <div id="marketNote" class="muted"></div>
-    <div class="stats" id="quoteStats"></div>
+  <section id="watch" class="card">
+    <h2>自选行情</h2>
+    <div id="watchNote" class="muted"></div>
+    <div class="scroll" id="watchTable"></div>
+    <form id="watchForm">
+      <input id="watchInput" type="text" required maxlength="24" placeholder="例如 BTCUSDT" aria-label="合约代码" autocomplete="off">
+      <button type="submit" id="watchAdd">添加</button>
+      <span id="watchMsg" class="muted"></span>
+    </form>
+    <div class="muted">勾选“AI”的合约会交给 AI 给建议,其余只显示行情;有持仓或挂单的合约总会交给 AI。最多 10 个。</div>
   </section>
 
   <section class="card">
@@ -216,22 +224,99 @@ function renderChecks({results, error}) {
     }));
 }
 
-function render({quote, account, checks}) {
+let watched = [], watchKey = "", watchMax = 10, watchBusy = false;
+
+function watchMessage(text, warn) {
+  $("watchMsg").textContent = text;
+  $("watchMsg").className = warn ? "warn" : "muted";
+}
+
+// The whole list is saved each time; the server checks new symbols against Bybit.
+async function saveWatch(next) {
+  watchBusy = true;
+  $("watchAdd").disabled = true;
+  try {
+    const res = await fetch("/watchlist", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({symbols: next})});
+    if (!res.ok) throw new Error(await res.text());
+    watched = (await res.json()).symbols; // the next click must build on this, not on the last push
+    watchMessage("");
+    watchKey = "";
+    return true;
+  } catch (err) {
+    watchMessage(err.message, true);
+    watchKey = ""; // put the checkbox back to what is saved
+    return false;
+  } finally {
+    watchBusy = false;
+    $("watchAdd").disabled = false;
+  }
+}
+
+const watchFields = [["last", r => show(r.quote.ticker.lastPrice)], ["mark", r => show(r.quote.ticker.markPrice)],
+  ["pct", r => percent(r.quote.ticker.price24hPcnt)], ["high", r => show(r.quote.ticker.highPrice24h)],
+  ["low", r => show(r.quote.ticker.lowPrice24h)], ["funding", r => percent(r.quote.ticker.fundingRate)]];
+
+function watchRow(r) {
+  const tr = el("tr"), name = el("td"), ai = el("td"), remove = el("td");
+  tr.dataset.symbol = r.symbol;
+  name.append(el("b", r.symbol));
+  const box = el("input");
+  box.type = "checkbox";
+  box.checked = r.ai;
+  box.setAttribute("aria-label", r.symbol + " 交给 AI");
+  box.onchange = () => !watchBusy && saveWatch(watched.map(e => e.symbol === r.symbol ? {...e, ai: box.checked} : e));
+  ai.append(box);
+  const del = el("button", "删除");
+  del.type = "button";
+  del.disabled = watched.length <= 1;
+  del.onclick = () => !watchBusy && saveWatch(watched.filter(e => e.symbol !== r.symbol));
+  remove.append(del);
+  tr.append(name, ...watchFields.map(([f]) => { const td = el("td", "-", "num"); td.dataset.f = f; return td; }), ai, remove);
+  return tr;
+}
+
+// Rows are only rebuilt when the list changes, so a click never lands on a
+// checkbox that was replaced a moment ago; every second only the numbers change.
+function renderWatch({rows, error}) {
+  const note = $("watchNote"), live = rows.some(r => r.quote.connected);
+  const at = time(rows.map(r => r.quote.updatedAt).sort().pop());
+  note.className = error || !live ? "warn" : "muted";
+  note.textContent = error ? "自选列表读取失败:" + error
+    : live ? "实时,最后更新 " + at : at ? "行情已中断,最后更新 " + at : "行情未连接";
+  watched = rows.map(r => ({symbol: r.symbol, ai: r.ai}));
+  const key = JSON.stringify(watched);
+  if (key !== watchKey) {
+    watchKey = key;
+    const t = el("table"), head = el("tr");
+    head.append(...["合约", "最新价", "标记价", "24h 涨跌", "24h 最高", "24h 最低", "资金费率", "AI", ""].map(h => el("th", h)));
+    t.append(head, ...rows.map(watchRow));
+    $("watchTable").replaceChildren(t);
+  }
+  const trs = $("watchTable").querySelectorAll("tr[data-symbol]");
+  for (const [i, r] of rows.entries()) {
+    const tr = trs[i];
+    tr.classList.toggle("stale", !r.quote.connected);
+    for (const [f, text] of watchFields) {
+      const td = tr.querySelector('[data-f="' + f + '"]');
+      td.textContent = text(r);
+      td.className = "num" + (f === "pct" ? " " + sign(r.quote.ticker.price24hPcnt) : "");
+    }
+  }
+}
+
+$("watchForm").onsubmit = async e => {
+  e.preventDefault();
+  const symbol = $("watchInput").value.trim().toUpperCase();
+  if (watchBusy) return;
+  if (watched.length >= watchMax) { watchMessage("最多 " + watchMax + " 个", true); return; }
+  watchMessage("正在确认合约…");
+  if (await saveWatch([...watched, {symbol, ai: true}])) $("watchInput").value = "";
+};
+
+function render({watch, account, checks}) {
   renderChecks(checks);
-  const q = quote.ticker, at = time(quote.updatedAt);
-  $("market").classList.toggle("stale", !quote.connected);
-  $("symbol").textContent = q.symbol ? q.symbol + " 永续行情" : "行情";
-  $("last").textContent = show(q.lastPrice);
-  $("marketNote").className = quote.connected ? "muted" : "warn";
-  $("marketNote").textContent = quote.connected ? "实时,最后更新 " + at
-    : at ? "行情已中断,最后更新 " + at : "行情未连接";
-  stats("quoteStats", [
-    ["标记价", q.markPrice],
-    ["24h 涨跌", percent(q.price24hPcnt), sign(q.price24hPcnt)],
-    ["24h 最高", q.highPrice24h],
-    ["24h 最低", q.lowPrice24h],
-    ["资金费率", percent(q.fundingRate)],
-  ]);
+  renderWatch(watch);
 
   const {configured, wallet, funding, positions, orders} = account;
 
@@ -456,7 +541,8 @@ const events = new EventSource("/events");
 events.onmessage = e => { $("offline").textContent = ""; render(JSON.parse(e.data)); };
 events.onerror = () => {
   $("offline").textContent = "与本地服务断开,页面数据已过期";
-  $("market").classList.add("stale");
+  $("watchNote").className = "warn";
+  $("watchNote").textContent = "与本地服务断开,行情已过期";
   $("checkSummary").textContent = "与本地服务断开,规则检查已停止";
   $("checkSummary").className = "warn";
   $("checkList").replaceChildren();

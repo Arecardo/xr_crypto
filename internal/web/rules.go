@@ -8,8 +8,15 @@ import (
 	"github.com/Arecardo/xr_crypto/internal/rules"
 )
 
-// handleRules serves the only endpoint that writes anything, and it only writes
-// the local rules file.
+// sameOriginJSON guards the endpoints that write. Another site can send a form
+// here; it cannot fake Origin, and it cannot send JSON without a preflight that
+// we never approve.
+func sameOriginJSON(r *http.Request) bool {
+	kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return r.Header.Get("Origin") == "http://"+r.Host && kind == "application/json"
+}
+
+// handleRules serves a writing endpoint that only writes the local rules file.
 func handleRules(mux *http.ServeMux, store *rules.Store) {
 	reply := func(w http.ResponseWriter) {
 		v, err := store.View()
@@ -23,10 +30,7 @@ func handleRules(mux *http.ServeMux, store *rules.Store) {
 	}
 	mux.HandleFunc("GET /rules", func(w http.ResponseWriter, r *http.Request) { reply(w) })
 	mux.HandleFunc("POST /rules", func(w http.ResponseWriter, r *http.Request) {
-		// Another site can send a form here; it cannot fake Origin, and it
-		// cannot send JSON without a preflight that we never approve.
-		kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if r.Header.Get("Origin") != "http://"+r.Host || kind != "application/json" {
+		if !sameOriginJSON(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
