@@ -89,6 +89,7 @@ func dailyLoss(r *Result, percent float64, in Input) {
 		r.unknown("账户权益数据不可用")
 		return
 	}
+	// Gains on open positions never offset a loss: they may be gone tomorrow.
 	var realised, floating float64
 	for _, c := range in.ClosedPnl {
 		v, ok := num(c.ClosedPnl)
@@ -104,10 +105,10 @@ func dailyLoss(r *Result, percent float64, in Input) {
 			r.unknown("%s: 浮动盈亏无法解析", p.Symbol)
 			return
 		}
-		floating += v
+		floating += math.Min(0, v)
 	}
 	total, limit := realised+floating, equity*percent/100
-	text := "当天盈亏 %.2f(已实现 %.2f,浮动 %.2f),亏损上限 %.2f"
+	text := "当天盈亏 %.2f(已实现 %.2f,浮亏 %.2f,浮盈不抵扣),亏损上限 %.2f"
 	if -total >= limit-epsilon {
 		r.violate(text, total, realised, floating, limit)
 		return

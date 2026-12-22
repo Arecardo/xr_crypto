@@ -120,3 +120,38 @@ func TestRunServesRequests(t *testing.T) {
 	}
 	wait(2) // well before the 30s schedule check
 }
+
+// A click while the scheduled suggestion is on its way must not be billed again.
+func TestRequestDuringScheduledRunIsNotBilledTwice(t *testing.T) {
+	for _, phase := range []string{"backfill", "gather"} {
+		h := newHarness(t)
+		var a *Advisor
+		var refused error
+		clicked := false
+		click := func() {
+			if clicked {
+				return
+			}
+			clicked = true
+			h.now = h.now.Add(2 * time.Second)
+			refused = a.Request()
+		}
+		cfg := h.new().cfg
+		if phase == "gather" {
+			cfg.Gather = func(context.Context) (Snapshot, error) { click(); return Snapshot{}, nil }
+		} else {
+			cfg.PriceAt = func(context.Context, string, time.Time) (float64, error) { click(); return 1, nil }
+		}
+		a = New(cfg)
+		if phase == "backfill" { // an old suggestion waiting for its price
+			a.records = []Record{{At: at(15, 9, 0), Advice: Advice{Items: []Item{{Symbol: "ANTUSDT"}}}, Tracks: []Track{{Price: 1}}}}
+		}
+		a.Tick(context.Background())
+		if refused == nil {
+			a.manual(context.Background())
+		}
+		if h.calls != 1 || a.View().Running {
+			t.Errorf("%s: paid calls = %d, running %v", phase, h.calls, a.View().Running)
+		}
+	}
+}

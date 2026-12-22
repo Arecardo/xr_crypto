@@ -99,8 +99,9 @@ func newAssistant(watch func() ([]string, error), account func() web.AccountView
 		a := advisor.Account{
 			Configured: v.Configured,
 			Positions:  v.Positions.Data, PositionsAt: v.Positions.UpdatedAt, PositionsError: v.Positions.Error,
-			Funding: v.Funding.Data,
-			Orders:  v.Orders.Data, OrdersAt: v.Orders.UpdatedAt, OrdersError: v.Orders.Error,
+			Funding: v.Funding.Data, FundingAt: v.Funding.UpdatedAt, FundingError: v.Funding.Error,
+			WalletAt: v.Wallet.UpdatedAt, WalletError: v.Wallet.Error,
+			Orders: v.Orders.Data, OrdersAt: v.Orders.UpdatedAt, OrdersError: v.Orders.Error,
 		}
 		if !v.Wallet.UpdatedAt.IsZero() {
 			a.Wallet = &v.Wallet.Data

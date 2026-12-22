@@ -214,7 +214,7 @@ func TestGatherWatchlist(t *testing.T) {
 func TestGatherSymbols(t *testing.T) {
 	now := at(17, 9, 0)
 	acc := Account{Configured: true, PositionsAt: now, OrdersAt: now, Positions: []bybit.Position{{Symbol: "BTCUSDT", Size: "1"}, {Symbol: "ANTUSDT", Size: "1"}},
-		Wallet: &bybit.Wallet{TotalEquity: "100"}}
+		Wallet: &bybit.Wallet{TotalEquity: "100"}, WalletAt: now}
 	checks := func() []check.Result { return []check.Result{{ID: "stop_required", Status: check.Violated}} }
 	s, err := NewGather(marketServer(t), watch("ANTUSDT"), nil, checks, func() Account { return acc }, func() time.Time { return now })(context.Background())
 	if err != nil {
@@ -233,5 +233,28 @@ func TestGatherSymbols(t *testing.T) {
 	u, err := NewGather(marketServer(t), watch("ANTUSDT"), nil, nil, func() Account { return Account{} }, func() time.Time { return now })(context.Background())
 	if err != nil || u.PositionsKnown || len(u.Markets) != 1 {
 		t.Errorf("unconfigured = %+v %v", u, err)
+	}
+}
+
+// An old balance must not reach the model as if it were current.
+func TestGatherLeavesOutStaleBalances(t *testing.T) {
+	now := at(17, 9, 0)
+	for name, tc := range map[string]struct {
+		at    time.Time
+		err   string
+		known bool
+	}{
+		"fresh":   {now, "", true},
+		"stale":   {now.Add(-time.Hour), "", false},
+		"failing": {now, "retCode 10006", false},
+		"never":   {time.Time{}, "", false},
+	} {
+		acc := Account{Configured: true, PositionsAt: now, OrdersAt: now,
+			Wallet: &bybit.Wallet{TotalEquity: "100"}, WalletAt: tc.at, WalletError: tc.err,
+			Funding: []bybit.FundingCoin{{Coin: "USDT"}}, FundingAt: tc.at, FundingError: tc.err}
+		s, err := NewGather(marketServer(t), watch("ANTUSDT"), nil, nil, func() Account { return acc }, func() time.Time { return now })(context.Background())
+		if err != nil || (s.Wallet != nil) != tc.known || (s.Funding != nil) != tc.known {
+			t.Errorf("%s: wallet %v funding %v err %v", name, s.Wallet, s.Funding, err)
+		}
 	}
 }
