@@ -17,8 +17,9 @@ type Advice struct {
 }
 
 type Record struct {
-	At    time.Time `json:"at"`
-	Model string    `json:"model"`
+	At     time.Time `json:"at"`
+	Model  string    `json:"model"`
+	Manual bool      `json:"manual,omitempty"` // asked for with the button
 	Advice
 	Tracks []Track `json:"tracks,omitempty"` // parallel to Items
 }
