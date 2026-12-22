@@ -111,7 +111,7 @@ func TestStopRequired(t *testing.T) {
 	in.Orders = []bybit.Order{{Symbol: "ANTUSDT", Side: "Buy", StopOrderType: "Stop", TriggerPrice: "105", Qty: "10"}}
 	expect(t, in, "stop_required", Violated, "没有止损")
 
-	in.Orders = nil
+	in.Orders = []bybit.Order{trailingOrder("103")}
 	in.Positions[0].TrailingStop = "3"
 	expect(t, in, "stop_required", OK, "")
 }
@@ -134,7 +134,7 @@ func TestLossPerTrade(t *testing.T) {
 	in.Orders = []bybit.Order{stopOrder("110", "4")}
 	expect(t, in, "loss_per_trade", Violated, "40.00")
 
-	in.Orders, in.Positions[0].TrailingStop = nil, "3"
+	in.Orders, in.Positions[0].TrailingStop = []bybit.Order{trailingOrder("103")}, "3"
 	expect(t, in, "loss_per_trade", Unknown, "追踪止损")
 }
 
@@ -202,4 +202,50 @@ func TestNoAddingToLoser(t *testing.T) {
 	in = input()
 	in.Executions = []bybit.Execution{fill("a", "Sell", "98", "50", "0", "1")}
 	expect(t, in, "no_add_losing", Unknown, "ANTUSDT")
+}
+
+// Gains on open positions must not hide what has already been lost today.
+func TestDailyLossIsNotOffsetByFloatingProfit(t *testing.T) {
+	in := input() // limit: 50
+	in.ClosedPnl = []bybit.ClosedPnl{{Symbol: "ANTUSDT", ClosedPnl: "-200"}}
+	in.Positions[0].UnrealisedPnl = "250"
+	expect(t, in, "daily_loss", Violated, "200.00")
+	// One position's gain does not cancel another's loss either.
+	in.ClosedPnl = nil
+	other := short()
+	other.Symbol, other.UnrealisedPnl = "BTCUSDT", "-60"
+	in.Positions = append(in.Positions, other)
+	expect(t, in, "daily_loss", Violated, "浮亏 -60.00")
+}
+
+// trailingOrder is how an open trailing stop on the short is listed. Before
+// activation its trigger is the activation price, on the winning side.
+func trailingOrder(trigger string) bybit.Order {
+	return bybit.Order{Symbol: "ANTUSDT", Side: "Buy", StopOrderType: "TrailingStop", TriggerPrice: trigger, ReduceOnly: true}
+}
+
+func TestTrailingStopCountsOnlyOnceActive(t *testing.T) {
+	in := input() // marked 100
+	in.Positions[0].TrailingStop = "3"
+	in.Orders = []bybit.Order{trailingOrder("103")} // above the mark: following the price
+	expect(t, in, "stop_required", OK, "")
+
+	in.Orders = []bybit.Order{trailingOrder("90")} // waiting for the price to get there
+	expect(t, in, "stop_required", Violated, "还没激活")
+
+	in.Orders = nil // cannot tell
+	expect(t, in, "stop_required", Unknown, "追踪止损是否已激活")
+
+	// Fixed stops that cover everything settle it either way.
+	in.Positions[0].StopLoss = "101"
+	expect(t, in, "stop_required", OK, "")
+}
+
+func TestNoLiquidationPriceUnderPortfolioMargin(t *testing.T) {
+	in := input()
+	in.Positions[0].StopLoss = "105"
+	in.Positions[0].LiqPrice, in.Positions[0].Leverage = "", ""
+	expect(t, in, "stop_before_liq", Unknown, "组合保证金")
+	in.Positions[0].LiqPrice, in.Positions[0].Leverage = "?", "10"
+	expect(t, in, "stop_before_liq", Unknown, "强平价无法解析")
 }

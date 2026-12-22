@@ -74,6 +74,9 @@ func (a *Advisor) backfill(ctx context.Context, now time.Time) {
 	records := slices.Clone(a.records)
 	a.mu.Unlock()
 
+	ctx, cancel := context.WithTimeout(ctx, a.backfillFor)
+	defer cancel()
+	failed := map[string]bool{} // asked again on the next check, not once per record
 	changed := false
 	for i, r := range records {
 		updated := slices.Clone(r.Tracks) // View shares the old slice
@@ -87,11 +90,12 @@ func (a *Advisor) backfill(ctx context.Context, now time.Time) {
 				into  **float64
 			}{{6 * time.Hour, &t.Change6h}, {24 * time.Hour, &t.Change24h}} {
 				when := r.At.Add(h.after)
-				if *h.into != nil || now.Before(when.Add(time.Minute)) {
+				if *h.into != nil || now.Before(when.Add(time.Minute)) || failed[r.Items[j].Symbol] || ctx.Err() != nil {
 					continue
 				}
 				price, err := a.cfg.PriceAt(ctx, r.Items[j].Symbol, when)
 				if err != nil {
+					failed[r.Items[j].Symbol] = true
 					if msg := err.Error(); msg != a.trackErr {
 						a.trackErr = msg
 						log.Printf("回填价格失败: %s", msg)

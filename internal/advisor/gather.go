@@ -26,7 +26,11 @@ type Account struct {
 	OrdersAt       time.Time
 	OrdersError    string
 	Wallet         *bybit.Wallet
+	WalletAt       time.Time
+	WalletError    string
 	Funding        []bybit.FundingCoin
+	FundingAt      time.Time
+	FundingError   string
 }
 
 type Market struct {
@@ -94,7 +98,16 @@ func NewGather(market *bybit.Client, watch func() ([]string, error), rules func(
 			s.PositionsKnown = true
 			s.Orders = append(s.Orders, acc.Orders...)
 			s.Positions = append(s.Positions, acc.Positions...)
-			s.Wallet, s.Funding = acc.Wallet, acc.Funding
+			// An old balance is left out rather than passed off as current.
+			current := func(at time.Time, failure string) bool {
+				return failure == "" && !at.IsZero() && s.Now.Round(0).Sub(at.Round(0)) <= freshWithin
+			}
+			if current(acc.WalletAt, acc.WalletError) {
+				s.Wallet = acc.Wallet
+			}
+			if current(acc.FundingAt, acc.FundingError) {
+				s.Funding = acc.Funding
+			}
 			for _, p := range acc.Positions {
 				add(p.Symbol)
 			}

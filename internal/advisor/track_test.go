@@ -119,3 +119,37 @@ func TestGatherOrdersAndRules(t *testing.T) {
 		t.Errorf("orders not loaded: %v", err)
 	}
 }
+
+// Filling in old prices must not hold up new suggestions when the network hangs.
+func TestSlowBackfillIsBounded(t *testing.T) {
+	h := newHarness(t)
+	cfg := h.new().cfg
+	asked := map[string]int{}
+	cfg.PriceAt = func(ctx context.Context, symbol string, _ time.Time) (float64, error) {
+		asked[symbol]++
+		if symbol == "GONEUSDT" {
+			return 0, errors.New("no such symbol")
+		}
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	a := New(cfg)
+	a.backfillFor = 50 * time.Millisecond
+	for _, symbol := range []string{"GONEUSDT", "GONEUSDT", "SLOWUSDT", "NEXTUSDT"} {
+		a.records = append(a.records, Record{At: at(15, 9, 0), Advice: Advice{Items: []Item{{Symbol: symbol}}}, Tracks: []Track{{Price: 1}}})
+	}
+	done := make(chan struct{})
+	go func() { a.Tick(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("backfill did not give up")
+	}
+	if h.calls != 1 {
+		t.Errorf("the suggestion was not made: %d", h.calls)
+	}
+	// A failing contract is asked once a pass, and nothing after the time is up.
+	if asked["GONEUSDT"] != 1 || asked["SLOWUSDT"] != 1 || asked["NEXTUSDT"] != 0 {
+		t.Errorf("asked = %v", asked)
+	}
+}

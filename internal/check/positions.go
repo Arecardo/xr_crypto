@@ -20,7 +20,10 @@ type held struct {
 	liq               float64 // 0 means none
 	stops             []stop  // nearest to the mark price first
 	covered           float64 // size the stops would close
-	trailing, hasStop bool
+	trailing, hasStop bool    // trailing: an active one
+
+	waiting, trailingUnknown bool   // a trailing stop not yet active, or of unknown state
+	liqUnknown               string // why the liquidation price cannot be compared
 }
 
 // holdings reads each position together with the orders that would stop it out.
@@ -37,12 +40,17 @@ func holdings(r *Result, in Input) []held {
 			continue
 		}
 		h.size, h.avg, h.mark = size, avg, mark
-		h.liq, _ = num(p.LiqPrice)
+		liq, ok := num(p.LiqPrice)
+		h.liq = liq
+		switch {
+		case p.LiqPrice == "" && p.Leverage == "": // both are empty under portfolio margin
+			h.liqUnknown = "组合保证金模式下没有强平价"
+		case p.LiqPrice != "" && !ok:
+			h.liqUnknown = "强平价无法解析"
+		}
 		if v, ok := num(p.StopLoss); ok && v > 0 {
 			h.stops = append(h.stops, stop{v, size})
 		}
-		trailing, _ := num(p.TrailingStop)
-		h.trailing = trailing > 0
 		for _, o := range in.Orders {
 			if o.Symbol == p.Symbol {
 				if s, ok := stopFrom(o, h); ok {
@@ -56,10 +64,40 @@ func holdings(r *Result, in Input) []held {
 		for _, s := range h.stops {
 			h.covered = math.Min(h.size, h.covered+s.qty)
 		}
-		h.hasStop = h.trailing || len(h.stops) > 0
+		if distance, _ := num(p.TrailingStop); distance > 0 {
+			switch active, known := trailingActive(in.Orders, p.Symbol, h); {
+			case !known:
+				h.trailingUnknown = true
+			case active:
+				h.trailing = true
+			default:
+				h.waiting = true
+			}
+		}
 		out = append(out, h)
 	}
 	return out
+}
+
+// trailingActive reads the trailing order's trigger: it follows the price on the
+// losing side once active, and before that it is the activation price on the
+// winning side.
+func trailingActive(all []bybit.Order, symbol string, h held) (active, known bool) {
+	closing := "Buy"
+	if h.long {
+		closing = "Sell"
+	}
+	for _, o := range all {
+		trigger, _ := num(o.TriggerPrice)
+		if o.Symbol != symbol || o.Side != closing || o.StopOrderType != "TrailingStop" || trigger <= 0 {
+			continue
+		}
+		if h.long {
+			return trigger < h.mark, true
+		}
+		return trigger > h.mark, true
+	}
+	return false, false
 }
 
 // stopFrom reports whether o closes h after the price has moved against it.
@@ -102,10 +140,15 @@ func leverage(r *Result, limit float64, in Input) {
 func stopRequired(r *Result, _ float64, in Input) {
 	for _, h := range holdings(r, in) {
 		switch {
-		case !h.hasStop:
-			r.violate("%s没有止损", h.name)
-		case !h.trailing && h.covered < h.size-epsilon:
+		case h.trailing, len(h.stops) > 0 && h.covered >= h.size-epsilon:
+		case h.trailingUnknown:
+			r.unknown("%s无法确认追踪止损是否已激活(固定止损覆盖 %g/%g)", h.name, h.covered, h.size)
+		case len(h.stops) > 0:
 			r.violate("%s止损只覆盖 %g/%g", h.name, h.covered, h.size)
+		case h.waiting:
+			r.violate("%s追踪止损还没激活,当前没有生效的止损", h.name)
+		default:
+			r.violate("%s没有止损", h.name)
 		}
 	}
 }
@@ -142,7 +185,11 @@ func lossPerTrade(r *Result, percent float64, in Input) {
 
 func stopBeforeLiq(r *Result, _ float64, in Input) {
 	for _, h := range holdings(r, in) {
-		if h.liq <= 0 { // no liquidation price: nothing to reach first
+		if h.liqUnknown != "" {
+			r.unknown("%s: %s", h.name, h.liqUnknown)
+			continue
+		}
+		if h.liq <= 0 { // out of price bounds: nothing to reach first
 			continue
 		}
 		late := false

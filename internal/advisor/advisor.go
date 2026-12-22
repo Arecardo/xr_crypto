@@ -19,7 +19,8 @@ const (
 	maxAttempts = 3 // paid calls per slot
 	retryAfter  = 10 * time.Minute
 	checkEvery  = 30 * time.Second
-	betweenAsks = time.Minute // a double click must not be billed twice
+	betweenAsks = time.Minute      // a double click must not be billed twice
+	backfillFor = 15 * time.Second // per check, so a hung network cannot stall suggestions
 )
 
 type (
@@ -54,6 +55,8 @@ type Advisor struct {
 
 	requests chan struct{} // holds the button click waiting for Run
 	cooldown time.Duration
+	// backfillFor bounds one pass over the old prices.
+	backfillFor time.Duration
 
 	mu          sync.Mutex
 	records     []Record
@@ -62,13 +65,14 @@ type Advisor struct {
 	pending     bool      // a click not yet served
 	requestedAt time.Time // when it was made
 	lastCall    time.Time // the latest paid call
+	answeredAt  time.Time // when the latest suggestion arrived
 }
 
 func New(cfg Config) *Advisor {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	a := &Advisor{cfg: cfg, requests: make(chan struct{}, 1), cooldown: betweenAsks}
+	a := &Advisor{cfg: cfg, requests: make(chan struct{}, 1), cooldown: betweenAsks, backfillFor: backfillFor}
 	a.load()
 	return a
 }
@@ -161,8 +165,8 @@ func (a *Advisor) serve(ctx context.Context) {
 		a.mu.Unlock()
 	}()
 	a.mu.Lock()
-	// A scheduled suggestion made since the click already answers it.
-	covered := len(a.records) > 0 && !a.records[len(a.records)-1].At.Before(a.requestedAt)
+	// A suggestion that arrived since the click already answers it.
+	covered := !a.answeredAt.IsZero() && !a.answeredAt.Before(a.requestedAt)
 	a.mu.Unlock()
 	if covered {
 		return
@@ -196,6 +200,9 @@ func (a *Advisor) Tick(ctx context.Context) {
 		return
 	}
 
+	// From here a click would pay for the same thing twice.
+	a.setRunning(true)
+	defer a.setRunning(false)
 	snapshot, err := a.cfg.Gather(ctx)
 	if errors.Is(err, ErrNotReady) {
 		return
@@ -229,6 +236,7 @@ func (a *Advisor) analyse(ctx context.Context, now time.Time, snapshot Snapshot,
 	}
 	records := slices.Clone(a.records)
 	a.err = ""
+	a.answeredAt = a.cfg.Now().Round(0)
 	a.mu.Unlock()
 	if err := a.save(records); err != nil {
 		a.fail(fmt.Errorf("保存建议失败: %w", err))
