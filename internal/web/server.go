@@ -19,9 +19,9 @@ var indexHTML []byte
 const pushEvery = time.Second
 
 // Handler serves the page at /, pushes state over SSE at /events, serves the
-// suggestion history at /advice, reads and saves the trading rules at /rules and
+// suggestion history at /advice (POST asks for one now), reads and saves the trading rules at /rules and
 // the watchlist at /watchlist.
-func Handler(quotes func() map[string]bybit.Quote, account func() AccountView, advice func() advisor.View, store *rules.Store, watch Watchlist) http.Handler {
+func Handler(quotes func() map[string]bybit.Quote, account func() AccountView, advice func() advisor.View, generate func() error, store *rules.Store, watch Watchlist) http.Handler {
 	mux := http.NewServeMux()
 	handleRules(mux, store)
 	handleWatchlist(mux, watch)
@@ -33,6 +33,18 @@ func Handler(quotes func() map[string]bybit.Quote, account func() AccountView, a
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		json.NewEncoder(w).Encode(advice())
+	})
+	// Spends money: only this page may ask.
+	mux.HandleFunc("POST /advice", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOriginJSON(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if err := generate(); err != nil {
+			http.Error(w, err.Error(), http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
 	})
 	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)

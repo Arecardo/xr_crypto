@@ -19,6 +19,7 @@ const (
 	maxAttempts = 3 // paid calls per slot
 	retryAfter  = 10 * time.Minute
 	checkEvery  = 30 * time.Second
+	betweenAsks = time.Minute // a double click must not be billed twice
 )
 
 type (
@@ -51,17 +52,23 @@ type Advisor struct {
 	attempts    int
 	trackErr    string
 
-	mu      sync.Mutex
-	records []Record
-	err     string
-	running bool
+	requests chan struct{} // holds the button click waiting for Run
+	cooldown time.Duration
+
+	mu          sync.Mutex
+	records     []Record
+	err         string
+	running     bool
+	pending     bool      // a click not yet served
+	requestedAt time.Time // when it was made
+	lastCall    time.Time // the latest paid call
 }
 
 func New(cfg Config) *Advisor {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	a := &Advisor{cfg: cfg}
+	a := &Advisor{cfg: cfg, requests: make(chan struct{}, 1), cooldown: betweenAsks}
 	a.load()
 	return a
 }
@@ -108,9 +115,25 @@ func (a *Advisor) save(records []Record) error {
 func (a *Advisor) View() View {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	v := View{Records: slices.Clone(a.records), Error: a.err, Running: a.running, Next: NextSlot(a.cfg.Now(), a.cfg.Times)}
+	v := View{Records: slices.Clone(a.records), Error: a.err, Running: a.running || a.pending, Next: NextSlot(a.cfg.Now(), a.cfg.Times)}
 	slices.Reverse(v.Records)
 	return v
+}
+
+// Request asks Run for a suggestion now, whatever the schedule says.
+func (a *Advisor) Request() error {
+	now := a.cfg.Now().Round(0)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.running || a.pending {
+		return errors.New("正在生成中")
+	}
+	if wait := a.cooldown - now.Sub(a.lastCall); !a.lastCall.IsZero() && wait > 0 {
+		return fmt.Errorf("刚生成过,请 %d 秒后再试", int(wait.Seconds())+1)
+	}
+	a.pending, a.requestedAt = true, now
+	a.requests <- struct{}{} // never blocks: pending allows only one
+	return nil
 }
 
 // Run checks the schedule until ctx is done. Polling the wall clock also covers
@@ -124,8 +147,35 @@ func (a *Advisor) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-a.requests:
+			a.serve(ctx)
 		}
 	}
+}
+
+// serve answers one Request. It leaves the slot's retry count alone.
+func (a *Advisor) serve(ctx context.Context) {
+	defer func() {
+		a.mu.Lock()
+		a.pending = false
+		a.mu.Unlock()
+	}()
+	a.mu.Lock()
+	// A scheduled suggestion made since the click already answers it.
+	covered := len(a.records) > 0 && !a.records[len(a.records)-1].At.Before(a.requestedAt)
+	a.mu.Unlock()
+	if covered {
+		return
+	}
+	snapshot, err := a.cfg.Gather(ctx)
+	if errors.Is(err, ErrNotReady) {
+		err = errors.New("账户数据尚未就绪,请稍后再试")
+	}
+	if err != nil {
+		a.fail(err)
+		return
+	}
+	a.analyse(ctx, a.cfg.Now().Round(0), snapshot, true)
 }
 
 // Tick generates advice if the latest slot has none. Not safe for concurrent use.
@@ -156,6 +206,14 @@ func (a *Advisor) Tick(ctx context.Context) {
 	}
 
 	a.attempts, a.tried = a.attempts+1, now
+	a.analyse(ctx, now, snapshot, false)
+}
+
+// analyse makes the paid call and keeps the answer.
+func (a *Advisor) analyse(ctx context.Context, now time.Time, snapshot Snapshot, manual bool) {
+	a.mu.Lock()
+	a.lastCall = now
+	a.mu.Unlock()
 	a.setRunning(true)
 	defer a.setRunning(false)
 	advice, model, err := a.cfg.Analyst(ctx, snapshot)
@@ -165,7 +223,7 @@ func (a *Advisor) Tick(ctx context.Context) {
 	}
 
 	a.mu.Lock()
-	a.records = append(a.records, Record{At: now, Model: model, Advice: advice, Tracks: tracks(advice.Items, snapshot)})
+	a.records = append(a.records, Record{At: now, Model: model, Manual: manual, Advice: advice, Tracks: tracks(advice.Items, snapshot)})
 	if len(a.records) > keep {
 		a.records = a.records[len(a.records)-keep:]
 	}

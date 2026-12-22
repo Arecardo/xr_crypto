@@ -17,6 +17,8 @@ import (
 	"github.com/Arecardo/xr_crypto/internal/watchlist"
 )
 
+func noGenerate() error { return nil }
+
 func testServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	quotes := func() map[string]bybit.Quote {
@@ -24,7 +26,7 @@ func testServer(t *testing.T) *httptest.Server {
 	}
 	watch := Watchlist{Store: &watchlist.Store{Path: filepath.Join(t.TempDir(), "watch.json"), Default: "ANTUSDT"},
 		Verify: func(context.Context, string) error { return nil }, Apply: func([]string) {}}
-	srv := httptest.NewServer(Handler(quotes, NewAccount(nil).View, testAdvice, &rules.Store{Path: filepath.Join(t.TempDir(), "rules.json")}, watch))
+	srv := httptest.NewServer(Handler(quotes, NewAccount(nil).View, testAdvice, noGenerate, &rules.Store{Path: filepath.Join(t.TempDir(), "rules.json")}, watch))
 	t.Cleanup(srv.Close)
 	return srv
 }

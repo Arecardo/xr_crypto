@@ -36,6 +36,7 @@
   @media (max-width: 900px) { .page { padding: 16px; } .layout { grid-template-columns: minmax(0, 1fr); } aside { position: static; max-height: none; } }
   tr.stale td.num { color: var(--muted); text-decoration: line-through; }
   #watchForm { display: flex; align-items: center; gap: 8px; margin: 12px 0 8px; }
+  #adviceNow { margin: 10px 0 6px; background: var(--accent); border-color: var(--accent); color: #fff; }
   #watchTable th, #watchTable td { padding: 8px 4px; }
   #watchTable th:nth-child(2), #watchTable td:nth-child(2) { text-align: left; }
   #watchTable .handle { border: 0; background: none; padding: 0 6px; color: var(--muted); cursor: grab; letter-spacing: -2px; font-size: 14px; }
@@ -151,6 +152,8 @@
   <h2>AI 助手</h2>
   <div class="muted">AI 生成,仅供参考;不会自动下单。</div>
   <div class="muted"><span class="dot open"></span>开仓/加仓 <span class="dot"></span>持有/观望 <span class="dot close"></span>减仓/平仓</div>
+  <button type="button" id="adviceNow">立即生成</button>
+  <span id="adviceAsk" class="warn"></span>
   <div id="adviceNote" class="muted">加载中…</div>
   <div id="adviceScore" class="muted"></div>
   <div id="adviceList"></div>
@@ -446,6 +449,7 @@ function renderScore(records) {
 }
 
 function renderAdvice({records, error, running, next}) {
+  $("adviceNow").disabled = running;
   const note = $("adviceNote"), latest = records && records[0];
   note.className = error ? "warn" : "muted";
   note.textContent = running ? "正在生成…"
@@ -454,7 +458,7 @@ function renderAdvice({records, error, running, next}) {
   renderScore(records || []);
   $("adviceList").replaceChildren(...(records || []).map(r => {
     const a = el("article");
-    a.append(el("b", day(r.at)), el("span", " " + r.model, "muted"), el("p", r.summary));
+    a.append(el("b", day(r.at)), el("span", (r.manual ? " 手动" : "") + " " + r.model, "muted"), el("p", r.summary));
     for (const [n, i] of (r.items || []).entries()) {
       const d = el("div", undefined, "item"), t = r.tracks && r.tracks[n];
       d.append(el("span", undefined, "dot " + (actionColor[i.action] || "")), el("b", i.symbol + " · " + i.action), el("p", i.reason), el("p", "价位:" + i.levels), el("p", "风险:" + i.risk, "muted"));
@@ -572,14 +576,38 @@ $("ruleForm").onsubmit = async e => {
 
 requestRules().then(() => ruleNote("")).catch(err => ruleNote("读取规则失败:" + err.message, true));
 
+let adviceTimer;
+
+// Polls quickly while a suggestion is being made, slowly otherwise.
 async function loadAdvice() {
+  clearTimeout(adviceTimer);
+  let again = 15000;
   try {
-    renderAdvice(await (await fetch("/advice")).json());
+    const view = await (await fetch("/advice")).json();
+    renderAdvice(view);
+    if (view.running) again = 2000;
   } catch {
     $("adviceNote").className = "warn";
     $("adviceNote").textContent = "读取建议失败,下面的内容可能已过期";
   }
+  clearTimeout(adviceTimer); // only one chain, however many calls overlapped
+  adviceTimer = setTimeout(loadAdvice, again);
 }
+
+$("adviceNow").onclick = async () => {
+  $("adviceNow").disabled = true;
+  $("adviceAsk").textContent = "";
+  try {
+    const res = await fetch("/advice", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    if (!res.ok) {
+      $("adviceAsk").textContent = await res.text();
+      setTimeout(() => { $("adviceAsk").textContent = ""; }, 5000); // the countdown in it goes stale
+    }
+  } catch {
+    $("adviceAsk").textContent = "请求没有发出去,请检查本地服务";
+  }
+  await loadAdvice(); // sets the button from the server's state
+};
 // The tab lives in the address, so a reload stays on it.
 function showView() {
   const links = [...document.querySelectorAll("nav a")];
@@ -595,7 +623,6 @@ window.addEventListener("hashchange", showView);
 showView();
 
 loadAdvice();
-setInterval(loadAdvice, 15000);
 
 const events = new EventSource("/events");
 events.onmessage = e => { $("offline").textContent = ""; render(JSON.parse(e.data)); };
