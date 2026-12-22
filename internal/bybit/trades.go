@@ -2,6 +2,7 @@ package bybit
 
 import (
 	"context"
+	"maps"
 	"net/url"
 	"strconv"
 	"time"
@@ -17,6 +18,11 @@ type Execution struct {
 	ClosedSize string `json:"closedSize"`
 	ExecType   string `json:"execType"`
 	ExecTime   string `json:"execTime"`
+	ExecFee    string `json:"execFee"` // positive is paid
+
+	// These say what created the order, e.g. a stop loss.
+	CreateType    string `json:"createType"`
+	StopOrderType string `json:"stopOrderType"`
 }
 
 // ClosedPnl is the realised result of one closing order.
@@ -26,6 +32,7 @@ type ClosedPnl struct {
 	ClosedPnl     string `json:"closedPnl"`
 	AvgEntryPrice string `json:"avgEntryPrice"`
 	CreatedTime   string `json:"createdTime"`
+	UpdatedTime   string `json:"updatedTime"` // when it was filled
 }
 
 // Bybit returns at most 7 days from since.
@@ -41,4 +48,34 @@ func (c *Client) Executions(ctx context.Context, since time.Time) ([]Execution, 
 
 func (c *Client) ClosedPnl(ctx context.Context, since time.Time) ([]ClosedPnl, error) {
 	return pages[ClosedPnl](ctx, c, "/v5/position/closed-pnl", sinceParams(since))
+}
+
+// History returns everything filled and realised between from and to, or an
+// error: a partial answer would make the totals wrong.
+func (c *Client) History(ctx context.Context, from, to time.Time) ([]Execution, []ClosedPnl, error) {
+	var executions []Execution
+	var closed []ClosedPnl
+	// Bybit limits a query to 7 days, both ends included.
+	const window = 7*24*time.Hour - time.Millisecond
+	for start := from; !start.After(to); start = start.Add(window + time.Millisecond) {
+		params := sinceParams(start)
+		end := start.Add(window)
+		if end.After(to) {
+			end = to
+		}
+		params.Set("endTime", strconv.FormatInt(end.UnixMilli(), 10))
+
+		byCoin := maps.Clone(params)
+		byCoin.Set("settleCoin", "USDT")
+		e, err := pages[Execution](ctx, c, "/v5/execution/list", byCoin)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := pages[ClosedPnl](ctx, c, "/v5/position/closed-pnl", params)
+		if err != nil {
+			return nil, nil, err
+		}
+		executions, closed = append(executions, e...), append(closed, p...)
+	}
+	return executions, closed, nil
 }

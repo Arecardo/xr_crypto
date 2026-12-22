@@ -16,7 +16,7 @@ import (
 func TestGenerateEndpoint(t *testing.T) {
 	calls, refuse := 0, error(nil)
 	srv := httptest.NewServer(Handler(func() map[string]bybit.Quote { return nil }, NewAccount(nil).View,
-		func() advisor.View { return advisor.View{} }, func() error { calls++; return refuse },
+		func() advisor.View { return advisor.View{} }, func() error { calls++; return refuse }, noReview,
 		&rules.Store{Path: filepath.Join(t.TempDir(), "r.json")}, Watchlist{}))
 	t.Cleanup(srv.Close)
 	post := func(origin, kind string) int {

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Arecardo/xr_crypto/internal/advisor"
 	"github.com/Arecardo/xr_crypto/internal/bybit"
+	"github.com/Arecardo/xr_crypto/internal/review"
 	"github.com/Arecardo/xr_crypto/internal/rules"
 )
 
@@ -19,11 +21,12 @@ var indexHTML []byte
 const pushEvery = time.Second
 
 // Handler serves the page at /, pushes state over SSE at /events, serves the
-// suggestion history at /advice (POST asks for one now), reads and saves the trading rules at /rules and
-// the watchlist at /watchlist.
-func Handler(quotes func() map[string]bybit.Quote, account func() AccountView, advice func() advisor.View, generate func() error, store *rules.Store, watch Watchlist) http.Handler {
+// suggestion history at /advice (POST asks for one now), reads and saves the trading rules at /rules,
+// the watchlist at /watchlist and the trade review at /review.
+func Handler(quotes func() map[string]bybit.Quote, account func() AccountView, advice func() advisor.View, generate func() error, history func(context.Context, int) (review.Report, error), store *rules.Store, watch Watchlist) http.Handler {
 	mux := http.NewServeMux()
 	handleRules(mux, store)
+	handleReview(mux, history)
 	handleWatchlist(mux, watch)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
