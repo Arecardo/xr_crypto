@@ -60,7 +60,7 @@
   .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0; }
   button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 9px; padding: 5px 14px; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
-  .tabs button[aria-selected="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
+  .tabs button[aria-selected="true"], .tabs button[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
   #ruleSave { background: var(--accent); border-color: var(--accent); color: #fff; margin: 16px 8px 0 0; }
   input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; accent-color: var(--accent); }
   .rule { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
@@ -83,6 +83,7 @@
 <nav>
   <a href="#trade">交易</a>
   <a href="#account">账户</a>
+  <a href="#review">复盘</a>
   <a href="#rules">交易规则</a>
 </nav>
 
@@ -132,6 +133,37 @@
     <div id="fundingNote" class="muted"></div>
     <div class="scroll" id="fundingTable"></div>
   </section>
+</div>
+
+<div id="view-review" class="view" hidden>
+  <section class="card">
+    <h2>复盘</h2>
+    <div class="tabs" id="reviewDays">
+      <button type="button" data-days="7" aria-pressed="true">近 7 天</button>
+      <button type="button" data-days="30" aria-pressed="false">近 30 天</button>
+    </div>
+    <div id="reviewNote" class="muted"></div>
+    <div class="stats" id="reviewStats"></div>
+    <div class="muted">盈亏是 Bybit 的已平仓盈亏(USDT),分批平仓算多笔。手续费和资金费单独列出供查看,不再从盈亏里扣。</div>
+  </section>
+
+  <div id="reviewBody" hidden>
+    <section class="card">
+      <h2>离开期间</h2>
+      <div id="awayNote" class="muted"></div>
+      <div class="scroll" id="awayTable"></div>
+    </section>
+
+    <section class="card">
+      <h2>按天</h2>
+      <div class="scroll" id="dayTable"></div>
+    </section>
+
+    <section class="card">
+      <h2>按合约</h2>
+      <div class="scroll" id="symbolTable"></div>
+    </section>
+  </div>
 </div>
 
 <div id="view-rules" class="view" hidden>
@@ -608,6 +640,81 @@ $("adviceNow").onclick = async () => {
   }
   await loadAdvice(); // sets the button from the server's state
 };
+// Away means the page was not open for over an hour. Kept in the browser.
+function heartbeat() {
+  const now = Date.now(), last = Number(localStorage.getItem("lastSeen"));
+  if (last && now - last > 3600e3) localStorage.setItem("away", JSON.stringify([last, now]));
+  localStorage.setItem("lastSeen", now);
+}
+
+let reviewDays = 7, reviewAsked = 0;
+const money = v => (v > 0 ? "+" : "") + v.toFixed(2);
+const amount = v => [money(v), sign(v)];
+
+function renderAway(closes) {
+  const away = JSON.parse(localStorage.getItem("away") || "null");
+  if (!away) {
+    $("awayNote").textContent = "还没有记录到超过 1 小时的离开";
+    $("awayTable").replaceChildren();
+    return;
+  }
+  const [from, to] = away, during = closes.filter(c => Date.parse(c.at) > from && Date.parse(c.at) <= to);
+  const total = during.reduce((sum, c) => sum + c.pnl, 0);
+  const kinds = ["止损", "追踪止损", "止盈", "强平"].map(k => [k, during.filter(c => c.reason === k).length]).filter(([, n]) => n);
+  $("awayNote").textContent = day(from) + " 到 " + day(to) + ":" + (during.length
+    ? "平仓 " + during.length + " 笔,盈亏 " + money(total) + kinds.map(([k, n]) => "," + k + " " + n + " 次").join("")
+    : "没有平仓") + (to - from > 29 * 86400e3 ? "(只能查到近 30 天)" : "");
+  if (during.length) table("awayTable", ["时间", "合约", "原因", "盈亏"],
+    during.map(c => [day(c.at), c.symbol, c.reason || "手动或其他", amount(c.pnl)]), "");
+  else $("awayTable").replaceChildren();
+}
+
+function renderReview(r) {
+  stats("reviewStats", [
+    ["已实现盈亏", money(r.pnl), sign(r.pnl)],
+    ["平仓笔数", String(r.trades)],
+    ["胜率", r.winRate === null ? "" : Math.round(r.winRate * 100) + "%"],
+    ["盈亏比", r.payoffRatio === null ? "" : r.payoffRatio.toFixed(2)],
+    ["最大单笔亏损", r.worstLoss ? money(r.worstLoss) : "", sign(r.worstLoss)],
+    ["手续费", r.fees.toFixed(2)],
+    [r.funding < 0 ? "资金费收入" : "资金费支出", Math.abs(r.funding).toFixed(2)],
+  ]);
+  renderAway(r.closes);
+  table("dayTable", ["日期", "盈亏", "平仓笔数", "开仓次数"], r.byDay.map(d =>
+    [d.date, amount(d.pnl), String(d.trades), d.overOpens ? [d.opens + " (超过上限)", "down"] : String(d.opens)]), "这段时间没有交易");
+  table("symbolTable", ["合约", "盈亏", "平仓笔数"], r.bySymbol.map(s => [s.symbol, amount(s.pnl), String(s.trades)]), "这段时间没有平仓");
+}
+
+// Old numbers are cleared first, so they are never shown under the wrong range.
+async function loadReview() {
+  const asked = ++reviewAsked, note = $("reviewNote");
+  note.className = "muted";
+  note.textContent = "查询中…";
+  $("reviewStats").replaceChildren();
+  $("reviewBody").hidden = true;
+  try {
+    const res = await fetch("/review?days=" + reviewDays);
+    if (!res.ok) throw new Error(await res.text());
+    const report = await res.json();
+    if (asked !== reviewAsked) return;
+    note.textContent = "数据截至 " + day(report.at) + ",最多缓存 5 分钟";
+    renderReview(report);
+    $("reviewBody").hidden = false;
+  } catch (err) {
+    if (asked !== reviewAsked) return;
+    note.className = "warn";
+    note.textContent = "查询失败:" + err.message;
+  }
+}
+
+for (const b of $("reviewDays").children) {
+  b.onclick = () => {
+    reviewDays = Number(b.dataset.days);
+    for (const other of $("reviewDays").children) other.setAttribute("aria-pressed", other === b);
+    loadReview();
+  };
+}
+
 // The tab lives in the address, so a reload stays on it.
 function showView() {
   const links = [...document.querySelectorAll("nav a")];
@@ -618,14 +725,16 @@ function showView() {
     else a.removeAttribute("aria-current");
     $("view-" + a.hash.slice(1)).hidden = !on;
   }
+  if (current.hash === "#review") loadReview();
 }
 window.addEventListener("hashchange", showView);
+heartbeat(); // before the first look at the review tab
 showView();
 
 loadAdvice();
 
 const events = new EventSource("/events");
-events.onmessage = e => { $("offline").textContent = ""; render(JSON.parse(e.data)); };
+events.onmessage = e => { $("offline").textContent = ""; heartbeat(); render(JSON.parse(e.data)); };
 events.onerror = () => {
   $("offline").textContent = "与本地服务断开,页面数据已过期";
   $("watchNote").className = "warn";

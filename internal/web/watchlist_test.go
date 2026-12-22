@@ -36,7 +36,7 @@ func newWatchEnv(t *testing.T) *watchEnv {
 		},
 		Apply: func(s []string) { e.applied = s },
 	}
-	e.srv = httptest.NewServer(Handler(func() map[string]bybit.Quote { return nil }, NewAccount(nil).View, func() advisor.View { return advisor.View{} }, noGenerate,
+	e.srv = httptest.NewServer(Handler(func() map[string]bybit.Quote { return nil }, NewAccount(nil).View, func() advisor.View { return advisor.View{} }, noGenerate, noReview,
 		&rules.Store{Path: filepath.Join(t.TempDir(), "r.json")}, w))
 	t.Cleanup(e.srv.Close)
 	return e

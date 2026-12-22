@@ -61,7 +61,7 @@ func main() {
 	assistant := newAssistant(watchStore.AISymbols, account.View, store, market)
 	go assistant.Run(ctx)
 
-	srv := &http.Server{Addr: addr, Handler: web.Handler(stream.Latest, account.View, assistant.View, assistant.Request, store, web.Watchlist{
+	srv := &http.Server{Addr: addr, Handler: web.Handler(stream.Latest, account.View, assistant.View, assistant.Request, web.NewReviewer(client, store).Report, store, web.Watchlist{
 		Store: watchStore,
 		Verify: func(ctx context.Context, symbol string) error {
 			_, err := market.Ticker(ctx, symbol)
